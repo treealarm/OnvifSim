@@ -11,7 +11,7 @@ PackageUrl: https://github.com/treealarm/OnvifSim
 PrivacyUrl: https://github.com/treealarm/OnvifSim/blob/main/PRIVACY.md
 License: MIT
 LicenseUrl: https://github.com/treealarm/OnvifSim/blob/main/LICENSE
-Copyright: Copyright (c) 2026 Pools of sorrow waves of joy
+Copyright: Copyright (c) 2026 treealarm
 ShortDescription: ONVIF IP camera simulator with fixed and PTZ cameras streaming RTSP video of a 3D world.
 Description: |-
   Simulated ONVIF IP cameras for testing VMS, NVR and ONVIF client software without real hardware.
