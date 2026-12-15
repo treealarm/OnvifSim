@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The editor has an About box.** Its button in the header shows the version, the commit the build
+  came from and the date the binary was built. The build date is stamped into the assembly when the
+  sources change, so an incremental build with nothing to compile keeps the date of the binary it
+  already had.
+- **Camera users are edited in a dialog.** The camera's card lists its users and opens a dialog where
+  rows can be added, renamed, given a password or removed, and the whole list is saved at once.
+  Duplicate and empty names are refused in the dialog instead of coming back as a server error, and
+  a new row takes the next free `userN` name rather than one based on the list's length, which could
+  repeat a name left behind after a removal.
 - **A building's side walls no longer stand apart from it.** A grained box — a house, an office, a
   box — drew its +X and -X faces shifted one depth out along Z, so in 0.5.0 every such object had
   two walls floating beside it. They are back on the box.

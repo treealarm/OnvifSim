@@ -25,6 +25,24 @@
     <InternalsVisibleTo Include="OnvifSim.Tests" />
   </ItemGroup>
 
+  <!-- The About box's build date: stamped into the assembly when the sources changed, so an incremental
+       build with nothing to compile keeps the date of the build that produced the binary. -->
+  <ItemGroup>
+    <BuildDateInput Include="**\*.cs" Exclude="obj\**;bin\**" />
+    <Compile Include="$(IntermediateOutputPath)BuildDate.g.cs" />
+  </ItemGroup>
+  <Target Name="WriteBuildDate" BeforeTargets="BeforeCompile"
+          Inputs="@(BuildDateInput);$(MSBuildProjectFullPath)"
+          Outputs="$(IntermediateOutputPath)build-date.stamp">
+    <PropertyGroup>
+      <_BuildDate>$([System.DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"))</_BuildDate>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)BuildDate.g.cs"
+                      Lines="[assembly: System.Reflection.AssemblyMetadata(&quot;OnvifSim.BuildDate&quot;, &quot;$(_BuildDate)&quot;)]"
+                      Overwrite="true" />
+    <Touch Files="$(IntermediateOutputPath)build-date.stamp" AlwaysCreate="true" />
+  </Target>
+
   <!-- The browser editor (src/OnvifSim.Web) is built with npm when its sources change and served from
        wwwroot next to the binary. Without Node.js the server still builds, with a warning, and serves
        the API alone; -p:BuildEditor=false skips npm and takes whatever dist/ holds. -->

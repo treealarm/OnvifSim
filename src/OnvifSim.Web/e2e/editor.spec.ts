@@ -54,6 +54,22 @@ test('a camera and a tree placed in the editor are live at once', async ({ page,
   expect(matches.some((m) => m.includes('onvif://www.onvif.org/name/E2E%20camera'))).toBe(true);
 });
 
+test('the About box shows the version, the build and its date', async ({ page, request }) => {
+  const about = (await (await request.get('/api/about')).json()) as { version: string; revision: string; builtAt: string };
+  expect(about.version).not.toBe('');
+  expect(Number.isNaN(Date.parse(about.builtAt))).toBe(false);
+
+  await openEditor(page);
+  await page.getByRole('button', { name: 'About', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'About OnvifSim' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(about.version);
+  if (about.revision) await expect(dialog).toContainText(about.revision.slice(0, 7));
+  await expect(dialog).toContainText(about.builtAt.slice(0, 4));
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test('undo walks back through several edits and redo forward again', async ({ page, request }) => {
   await openEditor(page);
 
@@ -300,6 +316,51 @@ test('a camera stream can be added, given a path and removed', async ({ page, re
 
     await card.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect.poll(async () => (await cameraById(request, id))?.streams?.length).toBe(2);
+  } finally {
+    await request.delete(`/api/cameras/${id}`);
+  }
+});
+
+test('camera users are changed in a dialog without duplicate names', async ({ page, request }) => {
+  await openEditor(page);
+  await placeOnGround(page, 'Fixed camera');
+  const heading = page.getByRole('heading', { level: 2 });
+  const id = (await heading.locator('span').textContent()) ?? '';
+  try {
+    const manage = page.getByRole('button', { name: 'Manage users…', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Camera users' });
+    const names = dialog.getByLabel('User', { exact: true });
+
+    await manage.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Add user', exact: true }).click();
+    await expect(names).toHaveCount(2);
+    await expect(names.last()).toHaveValue('user2');
+    await dialog.getByLabel('Password', { exact: true }).last().fill('secret');
+
+    // A duplicate name is refused in the dialog rather than becoming a server error.
+    await dialog.getByRole('button', { name: 'Add user', exact: true }).click();
+    await expect(names.last()).toHaveValue('user3');
+    await names.last().fill('user2');
+    await dialog.getByRole('button', { name: 'Save users', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toContainText('user2');
+    await expect(dialog).toBeVisible();
+
+    await names.last().fill('operator');
+    await dialog.getByRole('button', { name: 'Save users', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(async () => (await cameraById(request, id))?.users?.map((u) => u.username)).toEqual(['admin', 'user2', 'operator']);
+
+    // With only user2 left, adding another skips the taken name instead of repeating it.
+    await manage.click();
+    await dialog.getByRole('button', { name: 'Remove user', exact: true }).first().click();
+    await dialog.getByRole('button', { name: 'Remove user', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Add user', exact: true }).click();
+    await expect(names).toHaveCount(2);
+    await expect(names.last()).toHaveValue('user3');
+    await dialog.getByRole('button', { name: 'Save users', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(async () => (await cameraById(request, id))?.users?.map((u) => u.username)).toEqual(['user2', 'user3']);
   } finally {
     await request.delete(`/api/cameras/${id}`);
   }
@@ -855,6 +916,7 @@ async function world(request: APIRequestContext) {
       id: string; name: string; hFov: number; bindAddress?: string | null; rtspPort?: number;
       streams?: { token: string; path: string }[];
       relayOutputs?: { token: string }[]; digitalInputs?: { token: string }[];
+      users?: { username: string; password: string }[];
     }[];
     objects: {
       id: string; type: string; plate?: string | null; position: { x: number; z: number };

@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using OnvifSim.World;
@@ -12,8 +11,7 @@ public static class CameraIdentity
     public const string Manufacturer = "OnvifSim";
 
     // "0.1.0": the informational version without the "+commit" suffix the SDK appends.
-    public static readonly string FirmwareVersion =
-        (typeof(CameraIdentity).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0").Split('+')[0];
+    public static readonly string FirmwareVersion = BuildInfo.Version;
 
     public static string Model(CameraModel camera) => camera.Kind == CameraKind.Ptz ? "Simulated PTZ camera" : "Simulated fixed camera";
     public static string HardwareId(CameraModel camera) => camera.Kind == CameraKind.Ptz ? "OnvifSim-PTZ" : "OnvifSim-Fixed";

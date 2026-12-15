@@ -58,6 +58,13 @@ export interface OsmArea {
   count: number;
 }
 
+// What the About box shows: the release, the commit it was built from and when it was built.
+export interface BuildInfo {
+  version: string;
+  revision: string;
+  builtAt: string;
+}
+
 // The server's editor API (Editor/EditorApi.cs and WorldLibraryApi.cs). Every call throws ApiError with
 // the server's reason when the change is refused; code is set where the client branches on it.
 export class ApiError extends Error {
@@ -103,6 +110,7 @@ async function worldsOf(response: Response): Promise<WorldsInfo> {
 }
 
 export const api = {
+  about: () => send('GET', '/api/about').then((r) => r.json() as Promise<BuildInfo>),
   putObject: (obj: ObjectDraft) => send('PUT', `/api/objects/${encodeURIComponent(obj.id)}`, obj),
   deleteObject: (id: string) => send('DELETE', `/api/objects/${encodeURIComponent(id)}`),
   putCamera: (camera: CameraDraft) =>

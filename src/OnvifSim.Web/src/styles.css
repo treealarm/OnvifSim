@@ -672,6 +672,22 @@ input.pending {
   margin: 6px 0;
 }
 
+.about {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0;
+}
+
+.about dt {
+  color: var(--muted);
+}
+
+.about dd {
+  margin: 0;
+  font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+}
+
 .hint {
   color: var(--muted);
 }

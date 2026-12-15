@@ -44,6 +44,14 @@ public static class EditorApi
         MapGroundTruth(app);
         MapRecording(app);
 
+        // The About box: which release this server is and when it was built.
+        app.MapGet("/api/about", () => Results.Json(new
+        {
+            version = BuildInfo.Version,
+            revision = BuildInfo.Revision,
+            builtAt = BuildInfo.BuiltAt,
+        }, CompactJson));
+
         app.MapPost("/api/meshes", (List<WorldObject> objects) =>
             objects.DistinctBy(o => o.Id).ToDictionary(o => o.Id, o => MeshData.From(SceneBuilder.ObjectMesh(o))));
 

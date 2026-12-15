@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useId, useRef, useState } from 'react';
 import {
   effectiveStreams,
   kindColor,
@@ -13,6 +13,7 @@ import {
 import { changeCameraKind, removeSelected, updateCamera, useEditor } from '../store';
 import { CameraPicture } from './CameraPicture';
 import { DeviceIoSection } from './DeviceIoSection';
+import { Dialog } from './Dialog';
 import { InspectorTitle } from './FindButton';
 import { BlurTextField, CheckboxField, ColorField, NumberField, Section, SelectField, TextField } from './fields';
 import { PtzControl } from './PtzControl';
@@ -317,24 +318,131 @@ function PtzLimits({ ptz, onChange }: { ptz: PtzSettings; onChange: (ptz: PtzSet
   );
 }
 
+// The camera's ONVIF users, changed in a dialog so a row can be added, renamed or removed before any of
+// it is written: the server takes the whole list at once and refuses duplicates, so the names are
+// checked here and a refused change stays in the dialog rather than turning into a global error.
 function Users({ users, onChange }: { users: CameraModel['users']; onChange: (users: CameraModel['users']) => void }) {
-  const changeUser = (index: number, patch: Partial<CameraModel['users'][number]>) =>
-    onChange(users.map((user, i) => (i === index ? { ...user, ...patch } : user)));
+  const [open, setOpen] = useState(false);
   return (
     <>
-      {users.length === 0 && <p className="muted">No users: the camera asks for no credentials.</p>}
-      {users.map((user, index) => (
-        <div className="user" key={index}>
-          <TextField label="User" value={user.username} onChange={(username) => changeUser(index, { username })} />
-          <TextField label="Password" type="password" value={user.password} onChange={(password) => changeUser(index, { password })} />
-          <button type="button" onClick={() => onChange(users.filter((_, i) => i !== index))}>
-            Remove user
-          </button>
-        </div>
-      ))}
-      <button type="button" onClick={() => onChange([...users, { username: `user${users.length + 1}`, password: '' }])}>
-        Add user
+      {users.length === 0 ? (
+        <p className="muted">No users: the camera asks for no credentials.</p>
+      ) : (
+        <p className="muted">Users: {users.map((user) => user.username).join(', ')}</p>
+      )}
+      <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        Manage users…
       </button>
+      {open && (
+        <UsersDialog
+          users={users}
+          onSave={(next) => {
+            onChange(next);
+            setOpen(false);
+          }}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
+  );
+}
+
+interface UserDraft {
+  key: number;
+  username: string;
+  password: string;
+}
+
+function UsersDialog({
+  users,
+  onSave,
+  onClose,
+}: {
+  users: CameraModel['users'];
+  onSave: (users: CameraModel['users']) => void;
+  onClose: () => void;
+}) {
+  const nextKey = useRef(0);
+  const formId = useId();
+  const [draft, setDraft] = useState<UserDraft[]>(() =>
+    users.map((user) => ({ key: nextKey.current++, username: user.username, password: user.password })),
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  const update = (key: number, patch: Partial<UserDraft>) =>
+    setDraft((rows) => rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  const remove = (key: number) => setDraft((rows) => rows.filter((row) => row.key !== key));
+
+  function add() {
+    setError(null);
+    setDraft((rows) => {
+      const taken = new Set(rows.map((row) => row.username.trim().toLowerCase()));
+      let number = rows.length + 1;
+      while (taken.has(`user${number}`)) number++;
+      return [...rows, { key: nextKey.current++, username: `user${number}`, password: '' }];
+    });
+  }
+
+  function save() {
+    const next = draft.map((row) => ({ username: row.username.trim(), password: row.password }));
+    if (next.some((user) => user.username.length === 0)) {
+      setError('Every user needs a name.');
+      return;
+    }
+    const seen = new Set<string>();
+    for (const user of next) {
+      const name = user.username.toLowerCase();
+      if (seen.has(name)) {
+        setError(`The user name '${user.username}' is used more than once.`);
+        return;
+      }
+      seen.add(name);
+    }
+    onSave(next);
+  }
+
+  return (
+    <Dialog
+      open
+      title="Camera users"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form={formId}>
+            Save users
+          </button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+      >
+        {draft.length === 0 && <p className="muted">No users: the camera asks for no credentials.</p>}
+        {draft.map((row) => (
+          <div className="user" key={row.key}>
+            <TextField label="User" value={row.username} onChange={(username) => update(row.key, { username })} />
+            <TextField label="Password" type="password" value={row.password} onChange={(password) => update(row.key, { password })} />
+            <button type="button" onClick={() => remove(row.key)}>
+              Remove user
+            </button>
+          </div>
+        ))}
+        <button type="button" onClick={add}>
+          Add user
+        </button>
+        {error && (
+          <p className="dialog-error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Dialog>
   );
 }

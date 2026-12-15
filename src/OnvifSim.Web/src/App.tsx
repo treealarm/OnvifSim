@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useGroundMapFollow } from './groundMap';
+import { AboutDialog } from './panels/AboutDialog';
 import { CameraInspector } from './panels/CameraInspector';
 import { ObjectInspector } from './panels/ObjectInspector';
 import { ObjectTree } from './panels/ObjectTree';
@@ -33,6 +34,7 @@ export function App() {
         <span className={connected ? 'connection online' : 'connection offline'} role="status">
           {connected ? 'connected' : 'reconnecting…'}
         </span>
+        <AboutDialog />
       </header>
       {error && (
         <div className="error" role="alert">

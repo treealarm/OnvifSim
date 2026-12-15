@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -19,6 +20,17 @@ public class EditorApiTests(SimFactory factory) : IClassFixture<SimFactory>
 
     private static async Task<string> ReasonOf(HttpResponseMessage response) =>
         JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("detail").GetString()!;
+
+    [Fact]
+    public async Task About_ReportsTheVersionAndTheBuildDate()
+    {
+        var client = factory.CreateClient();
+        var about = await GetJson(client, "/api/about");
+        Assert.Equal(CameraIdentity.FirmwareVersion, about.GetProperty("version").GetString());
+        var builtAt = about.GetProperty("builtAt").GetString();
+        Assert.True(DateTimeOffset.TryParse(builtAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _),
+            $"builtAt '{builtAt}' is not an ISO time");
+    }
 
     [Fact]
     public async Task Objects_AreAddedReplacedAndDeleted_ByTheirId()
