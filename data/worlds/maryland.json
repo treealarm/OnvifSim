@@ -1907,10 +1907,6 @@
         {
           "username": "admin",
           "password": "admin"
-        },
-        {
-          "username": "user2",
-          "password": "\u0433\u044B\u0443\u043A2"
         }
       ],
       "recordingRetentionHours": 1
