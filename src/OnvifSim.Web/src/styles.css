@@ -672,6 +672,32 @@ input.pending {
   margin: 6px 0;
 }
 
+.field > .password-box {
+  grid-column: 2 / 4;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.password-box input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.reveal-password {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+}
+
+.reveal-password svg {
+  width: 16px;
+  height: 16px;
+}
+
 .about {
   display: grid;
   grid-template-columns: auto 1fr;

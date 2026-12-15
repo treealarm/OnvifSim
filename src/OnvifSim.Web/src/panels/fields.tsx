@@ -67,11 +67,42 @@ export function NumberField({ label, value, onChange, min = -Infinity, max = Inf
 
 export function TextField({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (value: string) => void; type?: 'text' | 'password' }) {
   const id = useId();
+  const [shown, setShown] = useState(false);
+  if (type !== 'password') {
+    return (
+      <div className="field">
+        <label htmlFor={id}>{label}</label>
+        <input id={id} type={type} value={value} onChange={(e) => onChange(e.target.value)} />
+      </div>
+    );
+  }
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input id={id} type={type} value={value} onChange={(e) => onChange(e.target.value)} />
+      <div className="password-box">
+        <input id={id} type={shown ? 'text' : 'password'} value={value} onChange={(e) => onChange(e.target.value)} />
+        <button
+          type="button"
+          className="reveal-password"
+          aria-label={shown ? 'Hide password' : 'Show password'}
+          aria-pressed={shown}
+          title={shown ? 'Hide password' : 'Show password'}
+          onClick={() => setShown((visible) => !visible)}
+        >
+          <EyeIcon crossed={shown} />
+        </button>
+      </div>
     </div>
+  );
+}
+
+function EyeIcon({ crossed }: { crossed: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+      {crossed && <path d="m3 3 18 18" />}
+    </svg>
   );
 }
 

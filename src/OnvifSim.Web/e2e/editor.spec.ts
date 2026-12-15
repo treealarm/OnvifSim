@@ -337,6 +337,13 @@ test('camera users are changed in a dialog without duplicate names', async ({ pa
     await expect(names).toHaveCount(2);
     await expect(names.last()).toHaveValue('user2');
     await dialog.getByLabel('Password', { exact: true }).last().fill('secret');
+    const password = dialog.getByLabel('Password', { exact: true }).last();
+    await expect(password).toHaveAttribute('type', 'password');
+    await dialog.getByRole('button', { name: 'Show password', exact: true }).last().click();
+    await expect(password).toHaveAttribute('type', 'text');
+    await expect(password).toHaveValue('secret');
+    await dialog.getByRole('button', { name: 'Hide password', exact: true }).last().click();
+    await expect(password).toHaveAttribute('type', 'password');
 
     // A duplicate name is refused in the dialog rather than becoming a server error.
     await dialog.getByRole('button', { name: 'Add user', exact: true }).click();

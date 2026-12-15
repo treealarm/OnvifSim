@@ -8,6 +8,7 @@
   already had.
 - **Camera users are edited in a dialog.** The camera's card lists its users and opens a dialog where
   rows can be added, renamed, given a password or removed, and the whole list is saved at once.
+  A password has an eye button that shows and hides it.
   Duplicate and empty names are refused in the dialog instead of coming back as a server error, and
   a new row takes the next free `userN` name rather than one based on the list's length, which could
   repeat a name left behind after a removal.
