@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A building's side walls no longer stand apart from it.** A grained box — a house, an office, a
+  box — drew its +X and -X faces shifted one depth out along Z, so in 0.5.0 every such object had
+  two walls floating beside it. They are back on the box.
 - **A courtyard is drawn into a building.** A selected prism's card offers **Draw courtyard**: the
   clicks land on an invisible plane at the roof's height, so a point goes where the eye does rather
   than onto the ground behind the building, and Enter or a double-click turns the ring into one of

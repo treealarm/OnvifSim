@@ -30,8 +30,8 @@ public static class Primitives
         float x = w / 2, z = d / 2, y1 = y0 + h;
         Face(m, new(-x, y0, z), new(2 * x, 0, 0), new(0, h, 0), color, seed, 0, cell, variation, bottomShade, y0, h); // +Z
         Face(m, new(x, y0, -z), new(-2 * x, 0, 0), new(0, h, 0), color, seed, 1, cell, variation, bottomShade, y0, h); // -Z
-        Face(m, new(x, y0, -z), new(0, 0, -2 * z), new(0, h, 0), color, seed, 2, cell, variation, bottomShade, y0, h); // +X
-        Face(m, new(-x, y0, z), new(0, 0, 2 * z), new(0, h, 0), color, seed, 3, cell, variation, bottomShade, y0, h); // -X
+        Face(m, new(x, y0, z), new(0, 0, -2 * z), new(0, h, 0), color, seed, 2, cell, variation, bottomShade, y0, h); // +X
+        Face(m, new(-x, y0, -z), new(0, 0, 2 * z), new(0, h, 0), color, seed, 3, cell, variation, bottomShade, y0, h); // -X
         Face(m, new(-x, y1, z), new(2 * x, 0, 0), new(0, 0, -2 * z), color, seed, 4, cell, variation, 0, y0, h); // top
         Face(m, new(-x, y0, -z), new(2 * x, 0, 0), new(0, 0, 2 * z), color, seed, 5, cell, variation, 0, y0, h); // bottom
     }

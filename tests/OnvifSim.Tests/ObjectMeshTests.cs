@@ -39,6 +39,21 @@ public class ObjectMeshTests
         Assert.True(mesh.Colors.Distinct().Count() >= 10);
     }
 
+    // Grain cuts a box's faces into cells, but every cell stays on the box: a grained box is still
+    // one solid, not walls standing apart from it.
+    [Fact]
+    public void AGrainedBox_KeepsItsFacesOnTheBox()
+    {
+        var box = new WorldObject { Type = "box", Scale = new Vec3(6, 4, 10), Seed = 5 };
+        var mesh = SceneBuilder.ObjectMesh(box);
+        Assert.All(mesh.Positions, p =>
+        {
+            Assert.InRange(p.X, -3, 3);
+            Assert.InRange(p.Y, 0, 4);
+            Assert.InRange(p.Z, -5, 5);
+        });
+    }
+
     // A surface's pattern is optional: "none" draws it as one flat colour, whatever its type.
     [Fact]
     public void ASmoothSurface_HasNoPattern()
