@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Xml;
 using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Soap;
@@ -12,7 +13,7 @@ namespace OnvifSim.Onvif.Services;
 // state a client may change (which configurations the profile has, the profile and metadata names,
 // the metadata analytics flag and event filter, and the single analytics module) lives in the radar
 // model and is read here.
-public static class RadarMedia
+public static partial class RadarMedia
 {
     public const string ProfileToken = "Profile_1";
     public const string ProfileName = "Radar View";
@@ -35,6 +36,15 @@ public static class RadarMedia
     public const string GroundTruthMaxInstances = "1";
     public const string DefaultMetadataName = "Metadata";
     public const string DefaultEventTopicDialect = "http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet";
+    private const string WsnNamespace = "http://docs.oasis-open.org/wsn/b-2";
+    private const string WsnConcreteDialect = "http://docs.oasis-open.org/wsn/t-1/TopicExpression/Concrete";
+
+    // A QName prefix in a concrete topic expression, e.g. tns1: or media:.
+    [GeneratedRegex(@"(?<![\p{L}\p{N}_.-])([\p{L}_][\p{L}\p{N}_.-]*):")]
+    private static partial Regex QNamePrefix();
+
+    public static bool IsSupportedTopicDialect(string? dialect) =>
+        dialect is DefaultEventTopicDialect or WsnConcreteDialect;
 
     private static VideoModel Video => new() { Width = Width, Height = Height, Fps = Fps, Quality = Quality };
 
@@ -66,17 +76,29 @@ public static class RadarMedia
         if (!HasConfiguration(radar, "Metadata")) return false;
         var metadata = EffectiveMetadata(radar);
         if (!metadata.EventStreamingEnabled) return false;
-        if (string.IsNullOrWhiteSpace(metadata.EventTopicExpression)) return true;
+        if (metadata.EventTopicExpressions is not { Count: > 0 }) return true;
         return EventTopicFilter(metadata)(topic);
     }
 
     private static Func<string, bool> EventTopicFilter(RadarMetadataModel metadata)
     {
         var document = new XmlDocument();
-        var expression = document.CreateElement("wsnt", "TopicExpression", "http://docs.oasis-open.org/wsn/b-2");
-        expression.SetAttribute("Dialect", metadata.EventTopicDialect ?? DefaultEventTopicDialect);
-        expression.InnerText = metadata.EventTopicExpression ?? "";
-        return TopicFilter.Of(new FilterType { Any = [expression] });
+        var expressions = metadata.EventTopicExpressions!.Select(expression =>
+            TopicExpressionElement(document, expression, metadata.EventTopicDialect, metadata.EventTopicNamespaces)).ToArray();
+        return TopicFilter.Of(new FilterType { Any = expressions });
+    }
+
+    private static XmlElement TopicExpressionElement(
+        XmlDocument document, string expression, string? dialect, IReadOnlyDictionary<string, string>? namespaces)
+    {
+        var element = document.CreateElement("wsnt", "TopicExpression", WsnNamespace);
+        element.SetAttribute("Dialect", dialect ?? DefaultEventTopicDialect);
+        if (namespaces != null)
+        {
+            foreach (var (prefix, uri) in namespaces) element.SetAttribute($"xmlns:{prefix}", uri);
+        }
+        element.InnerText = expression;
+        return element;
     }
 
     public static RadarMetadataModel EffectiveMetadata(RadarModel radar) =>
@@ -135,13 +157,16 @@ public static class RadarMedia
         if (metadata.EventStreamingEnabled)
         {
             FilterType? filter = null;
-            if (!string.IsNullOrWhiteSpace(metadata.EventTopicExpression))
+            if (metadata.EventTopicExpressions is { Count: > 0 } expressions)
             {
                 var document = new XmlDocument();
-                var expression = document.CreateElement("wsnt", "TopicExpression", "http://docs.oasis-open.org/wsn/b-2");
-                expression.SetAttribute("Dialect", metadata.EventTopicDialect ?? DefaultEventTopicDialect);
-                expression.InnerText = metadata.EventTopicExpression;
-                filter = new FilterType { Any = [expression] };
+                filter = new FilterType
+                {
+                    Any = expressions
+                        .Select(expression => TopicExpressionElement(
+                            document, expression, metadata.EventTopicDialect, metadata.EventTopicNamespaces))
+                        .ToArray(),
+                };
             }
             events = new EventSubscription { Filter = filter };
         }
@@ -256,7 +281,7 @@ public static class RadarMedia
         if (requestedName is { Length: > 64 }) throw OnvifFault.ConfigModify("The metadata configuration name must be at most 64 characters.");
         bool analyticsSpecified = configuration.AnalyticsSpecified;
         bool analytics = configuration.Analytics;
-        var (events, expression, dialect) = ExtractEventFilter(configuration.Events);
+        var (events, expressions, dialect, namespaces) = ExtractEventFilter(configuration.Events);
         bool changed = false;
         context.Store.Update(world =>
         {
@@ -267,28 +292,75 @@ public static class RadarMedia
                 Name = requestedName ?? current.Name,
                 Analytics = analyticsSpecified ? analytics : current.Analytics,
                 EventStreamingEnabled = events,
-                EventTopicExpression = expression,
+                EventTopicExpressions = expressions,
                 EventTopicDialect = dialect,
+                EventTopicNamespaces = namespaces,
             };
             changed = current.Name != stored.Name || current.Analytics != stored.Analytics
                       || current.EventStreamingEnabled != stored.EventStreamingEnabled
-                      || current.EventTopicExpression != stored.EventTopicExpression
-                      || current.EventTopicDialect != stored.EventTopicDialect;
+                      || !SameExpressions(current.EventTopicExpressions, stored.EventTopicExpressions)
+                      || current.EventTopicDialect != stored.EventTopicDialect
+                      || !SameNamespaces(current.EventTopicNamespaces, stored.EventTopicNamespaces);
             radar.Metadata = stored;
         });
         return changed;
     }
 
-    private static (bool Enabled, string? Expression, string? Dialect) ExtractEventFilter(EventSubscription? events)
+    private static bool SameExpressions(IReadOnlyList<string>? first, IReadOnlyList<string>? second) =>
+        (first ?? []).SequenceEqual(second ?? [], StringComparer.Ordinal);
+
+    private static bool SameNamespaces(IReadOnlyDictionary<string, string>? first, IReadOnlyDictionary<string, string>? second)
     {
-        if (events == null) return (false, null, null);
-        var topicExpression = events.Filter?.Any?
-            .FirstOrDefault(e => e.LocalName == "TopicExpression" && e.NamespaceURI == "http://docs.oasis-open.org/wsn/b-2");
-        if (topicExpression == null) return (true, null, null);
-        var expression = topicExpression.InnerText.Trim();
-        if (expression.Length == 0) return (true, null, null);
-        var dialect = topicExpression.GetAttribute("Dialect");
-        if (string.IsNullOrWhiteSpace(dialect)) dialect = DefaultEventTopicDialect;
-        return (true, expression, dialect);
+        if (first is not { Count: > 0 }) return second is not { Count: > 0 };
+        if (second is not { Count: > 0 } || first.Count != second.Count) return false;
+        return first.All(entry => second.TryGetValue(entry.Key, out string? uri) && uri == entry.Value);
+    }
+
+    private static (bool Enabled, List<string>? Expressions, string? Dialect, Dictionary<string, string>? Namespaces)
+        ExtractEventFilter(EventSubscription? events)
+    {
+        if (events == null) return (false, null, null, null);
+        var elements = (events.Filter?.Any ?? [])
+            .Where(e => e.LocalName == "TopicExpression" && e.NamespaceURI == WsnNamespace)
+            .ToList();
+        if (elements.Count == 0) return (true, null, null, null);
+        var expressions = new List<string>();
+        var namespaces = new Dictionary<string, string>(StringComparer.Ordinal);
+        var namespacePrefixes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var usedPrefixes = new HashSet<string>(StringComparer.Ordinal);
+        string? dialect = null;
+        int generated = 0;
+        foreach (var element in elements)
+        {
+            string currentDialect = element.GetAttribute("Dialect");
+            if (string.IsNullOrWhiteSpace(currentDialect)) currentDialect = DefaultEventTopicDialect;
+            currentDialect = currentDialect.Trim();
+            if (!IsSupportedTopicDialect(currentDialect))
+                throw OnvifFault.InvalidArgValue($"Topic expression dialect '{currentDialect}' is not supported.");
+            if (dialect == null) dialect = currentDialect;
+            else if (dialect != currentDialect)
+                throw OnvifFault.InvalidArgValue("All topic expressions of the event filter must use the same dialect.");
+            string expression = element.InnerText.Trim();
+            if (expression.Length == 0) continue;
+            foreach (Match match in QNamePrefix().Matches(expression)) usedPrefixes.Add(match.Groups[1].Value);
+            expression = QNamePrefix().Replace(expression, match =>
+            {
+                string prefix = match.Groups[1].Value;
+                string? uri = element.GetNamespaceOfPrefix(prefix);
+                if (string.IsNullOrEmpty(uri) && prefix == "tns1") uri = MotionEvents.TopicsNamespace;
+                if (string.IsNullOrEmpty(uri)) return match.Value;
+                if (string.Equals(uri, MotionEvents.TopicsNamespace, StringComparison.Ordinal)) return "tns1:";
+                if (!namespacePrefixes.TryGetValue(uri, out string? canonical))
+                {
+                    do { canonical = $"ns{++generated}"; } while (usedPrefixes.Contains(canonical) || namespaces.ContainsKey(canonical));
+                    namespacePrefixes[uri] = canonical;
+                    namespaces[canonical] = uri;
+                }
+                return canonical + ":";
+            });
+            expressions.Add(expression);
+        }
+        if (expressions.Count == 0) return (true, null, null, null);
+        return (true, expressions, dialect, namespaces.Count == 0 ? null : namespaces);
     }
 }

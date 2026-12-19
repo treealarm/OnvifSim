@@ -8,7 +8,9 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using OnvifSim.Onvif;
 using OnvifSim.Rtsp;
 using OnvifSim.World;
@@ -466,6 +468,94 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
     }
 
     [Fact]
+    public async Task SecondGet_ForTheSameTunnel_GetsConflict()
+    {
+        const string cookie = "second-get";
+        int port = OnvifPort;
+        await using var first = await HttpTunnelClient.ConnectAsync(port, RadarId, tls: false, cookie: cookie);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", port);
+        Stream stream = tcp.GetStream();
+        string request = $"GET /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: {TunnelContentType}\r\n" +
+                         $"X-SessionCookie: {cookie}\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(request));
+        Assert.StartsWith("HTTP/1.1 409", await ReadHeaderAsync(stream));
+    }
+
+    [Fact]
+    public async Task ClosingADevice_RefusesNewTunnels()
+    {
+        var manager = factory.Services.GetRequiredService<HttpTunnelManager>();
+        int port = OnvifPort;
+        await manager.CloseDeviceAsync(RadarId);
+        try
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync("127.0.0.1", port);
+            Stream stream = tcp.GetStream();
+            string request = $"GET /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: {TunnelContentType}\r\n" +
+                             "X-SessionCookie: closing\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(request));
+            Assert.StartsWith("HTTP/1.1 503", await ReadHeaderAsync(stream));
+            Assert.Equal(0, manager.ActiveTunnelCount);
+        }
+        finally
+        {
+            manager.ReopenDevice(RadarId);
+        }
+    }
+
+    [Fact]
+    public async Task UnpairedTunnel_ExpiresAfterItsTimeout()
+    {
+        const int timeoutMs = 100;
+        var rtsp = factory.Services.GetRequiredService<RtspServer>();
+        var manager = new HttpTunnelManager(rtsp, NullLogger<HttpTunnelManager>.Instance, TimeSpan.FromMilliseconds(timeoutMs));
+        var post = TunnelContext("POST", "expiring");
+        Assert.True(await manager.TryHandleAsync(post, RadarId, RadarId, new IPEndPoint(IPAddress.Loopback, RtspPort)));
+        Assert.Equal(StatusCodes.Status200OK, post.Response.StatusCode);
+        Assert.Equal(1, manager.ActiveTunnelCount);
+        await WaitUntilAsync(() => manager.ActiveTunnelCount == 0, TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task AttachedGet_DoesNotExpire()
+    {
+        const int timeoutMs = 100;
+        var rtsp = factory.Services.GetRequiredService<RtspServer>();
+        var manager = new HttpTunnelManager(rtsp, NullLogger<HttpTunnelManager>.Instance, TimeSpan.FromMilliseconds(timeoutMs));
+        var get = TunnelContext("GET", "attached");
+        var getTask = manager.TryHandleAsync(get, RadarId, RadarId, new IPEndPoint(IPAddress.Loopback, RtspPort));
+        await WaitUntilAsync(() => manager.ActiveTunnelCount == 1, TimeSpan.FromSeconds(2));
+        await Task.Delay(timeoutMs * 3);
+        Assert.Equal(1, manager.ActiveTunnelCount);
+        await manager.CloseDeviceAsync(RadarId);
+        Assert.True(await getTask.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    private static DefaultHttpContext TunnelContext(string method, string cookie)
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Method = method;
+        http.Request.Path = "/" + RadarId;
+        http.Request.Headers["X-SessionCookie"] = cookie;
+        http.Request.Body = new MemoryStream();
+        http.Response.Body = new MemoryStream();
+        http.Connection.RemoteIpAddress = IPAddress.Loopback;
+        return http;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        while (!condition())
+        {
+            if (cts.IsCancellationRequested) Assert.Fail("The condition was not met in time.");
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
     public async Task PostWaitingForTheResponseBeforeItsBody_Works()
     {
         int port = OnvifPort;
@@ -679,5 +769,63 @@ public class ConfiguredHttpsCertificateTests(ConfiguredHttpsCertificateFactory f
         });
         await ssl.AuthenticateAsClientAsync(ConfiguredHttpsCertificateFactory.HostName);
         Assert.Equal(SslPolicyErrors.RemoteCertificateChainErrors, errors);
+    }
+}
+
+public class TunnelPairStateTests
+{
+    [Fact]
+    public void ExpiringAfterAGetAttached_DoesNotCloseTheTunnel()
+    {
+        var state = new TunnelPairState();
+        Assert.True(state.TryAttachGet());
+        Assert.False(state.TryExpire());
+        Assert.False(state.IsClosed);
+    }
+
+    [Fact]
+    public void ExpiredTunnel_TakesNoGet_AndStillCloses()
+    {
+        var state = new TunnelPairState();
+        Assert.True(state.TryExpire());
+        Assert.False(state.TryAttachGet());
+        Assert.True(state.TryClose());
+        Assert.True(state.IsClosed);
+        Assert.False(state.TryAttachGet());
+        Assert.False(state.TryExpire());
+    }
+}
+
+public class Base64StreamDecoderTests
+{
+    [Fact]
+    public void Decoder_AcceptsPaddingWithTrailingWhitespace()
+    {
+        var decoder = new Base64StreamDecoder();
+        var output = decoder.Decode("YQ"u8).Concat(decoder.Decode("== \r\n\t"u8)).ToArray();
+        decoder.Complete();
+        Assert.Equal("a"u8.ToArray(), output);
+    }
+
+    [Fact]
+    public void Decoder_RejectsDataAfterPadding()
+    {
+        var decoder = new Base64StreamDecoder();
+        Assert.Throws<InvalidDataException>(() => decoder.Decode("YQ==Yg=="u8));
+    }
+
+    [Fact]
+    public void Decoder_RejectsPaddingInTheMiddleOfAGroup()
+    {
+        var decoder = new Base64StreamDecoder();
+        Assert.Throws<InvalidDataException>(() => decoder.Decode("YQ=A"u8));
+    }
+
+    [Fact]
+    public void Decoder_RejectsAnIncompleteLastGroup()
+    {
+        var decoder = new Base64StreamDecoder();
+        decoder.Decode("YQ"u8);
+        Assert.Throws<InvalidDataException>(() => decoder.Complete());
     }
 }

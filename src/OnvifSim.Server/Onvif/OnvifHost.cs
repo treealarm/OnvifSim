@@ -213,6 +213,8 @@ public sealed class OnvifHost(
         });
         var app = builder.Build();
         app.Run(http => HandleAsync(http, deviceId));
+        // The old listener is gone; the new one may accept tunnels for this device again.
+        httpTunnels.ReopenDevice(deviceId);
         try
         {
             await app.StartAsync();

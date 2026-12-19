@@ -44,11 +44,61 @@ internal sealed class MessageContractSerializer
 
     public object Read(XElement body)
     {
-        var value = _serializer.Deserialize(body.CreateReader())!;
+        var value = _serializer.Deserialize(WithInheritedNamespaces(body).CreateReader())!;
         if (_part == null) return value;
         var message = Activator.CreateInstance(_contractType)!;
         _part.SetValue(message, value);
         return message;
+    }
+
+    // XmlSerializer returns an [XmlAnyElement] field as a detached element: namespace prefixes declared
+    // only on the SOAP envelope or an ancestor are lost, so text such as a TopicExpression cannot resolve
+    // its QName prefixes later. Copy the in-scope declarations onto every element before deserializing.
+    private static XElement WithInheritedNamespaces(XElement body)
+    {
+        var scope = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var ancestor in body.Ancestors().Reverse()) CollectNamespaces(ancestor, scope);
+        return CopyWithNamespaces(body, scope);
+    }
+
+    private static XElement CopyWithNamespaces(XElement source, IReadOnlyDictionary<string, string> inherited)
+    {
+        var scope = new Dictionary<string, string>(inherited, StringComparer.Ordinal);
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var attribute in source.Attributes().Where(a => a.IsNamespaceDeclaration))
+        {
+            string prefix = attribute.Name.Namespace == XNamespace.Xmlns ? attribute.Name.LocalName : "";
+            scope[prefix] = attribute.Value;
+            declared.Add(prefix);
+        }
+        var copy = new XElement(source.Name);
+        foreach (var (prefix, uri) in scope)
+        {
+            if (declared.Contains(prefix)) continue;
+            copy.Add(prefix.Length == 0 ? new XAttribute("xmlns", uri) : new XAttribute(XNamespace.Xmlns + prefix, uri));
+        }
+        foreach (var attribute in source.Attributes()) copy.Add(new XAttribute(attribute));
+        foreach (var node in source.Nodes())
+        {
+            copy.Add(node switch
+            {
+                XElement child => CopyWithNamespaces(child, scope),
+                XCData cdata => new XCData(cdata.Value),
+                XText text => new XText(text.Value),
+                XComment comment => new XComment(comment.Value),
+                _ => node,
+            });
+        }
+        return copy;
+    }
+
+    private static void CollectNamespaces(XElement element, Dictionary<string, string> scope)
+    {
+        foreach (var attribute in element.Attributes().Where(a => a.IsNamespaceDeclaration))
+        {
+            string prefix = attribute.Name.Namespace == XNamespace.Xmlns ? attribute.Name.LocalName : "";
+            scope[prefix] = attribute.Value;
+        }
     }
 
     public void Write(XmlWriter writer, object message, XmlSerializerNamespaces prefixes) =>

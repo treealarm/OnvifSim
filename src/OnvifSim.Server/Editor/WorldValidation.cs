@@ -22,10 +22,18 @@ public static partial class WorldValidation
     private const int MaxPrismPoints = 2000;
     private const float MaxPrismHeightM = 200;
     private const int MaxStreamPathLength = 128;
+    private const int MaxEventTopicExpressions = 16;
+    private const int MaxEventTopicExpressionLength = 1024;
+    private const int MaxEventTopicDialectLength = 256;
+    private const int MaxEventTopicNamespaces = 32;
 
     // Camera ids and device tokens stay URL-safe: they are RTSP paths, and appear in editor API URLs.
     [GeneratedRegex("^[A-Za-z0-9_-]{1,32}$")]
     private static partial Regex TokenPattern();
+
+    // An XML namespace prefix used by a topic expression.
+    [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_.-]*$")]
+    private static partial Regex NamespacePrefixPattern();
 
     // Profile_1 ... Profile_8, and the legacy two.
     [GeneratedRegex("^Profile_[0-9]{1,3}$")]
@@ -322,10 +330,38 @@ public static partial class WorldValidation
         if (radar.Metadata is { } metadata)
         {
             Require(metadata.Name is { Length: >= 1 and <= 64 }, $"Radar {id}: metadata configuration name must be 1..64 characters.");
-            Require(metadata.EventTopicExpression is null or { Length: <= 1024 }, $"Radar {id}: the event topic expression must be at most 1024 characters.");
-            Require(metadata.EventTopicDialect is null or { Length: <= 256 }, $"Radar {id}: the event topic dialect must be at most 256 characters.");
-            Require(metadata.EventTopicExpression is null || !string.IsNullOrWhiteSpace(metadata.EventTopicDialect),
-                $"Radar {id}: an event topic expression needs a dialect.");
+            if (metadata.EventTopicExpressions is { } expressions)
+            {
+                Require(expressions.Count is > 0 and <= MaxEventTopicExpressions,
+                    $"Radar {id}: the event filter holds 1..{MaxEventTopicExpressions} topic expressions.");
+                foreach (var expression in expressions)
+                {
+                    Require(!string.IsNullOrWhiteSpace(expression) && expression.Length <= MaxEventTopicExpressionLength,
+                        $"Radar {id}: every event topic expression must be 1..{MaxEventTopicExpressionLength} characters.");
+                }
+                Require(metadata.EventTopicDialect is { Length: > 0 and <= MaxEventTopicDialectLength }
+                        && !string.IsNullOrWhiteSpace(metadata.EventTopicDialect),
+                    $"Radar {id}: the event topic dialect must be 1..{MaxEventTopicDialectLength} characters.");
+                Require(RadarMedia.IsSupportedTopicDialect(metadata.EventTopicDialect),
+                    $"Radar {id}: event topic dialect '{metadata.EventTopicDialect}' is not supported.");
+            }
+            else
+            {
+                Require(metadata.EventTopicDialect is null or { Length: <= MaxEventTopicDialectLength },
+                    $"Radar {id}: the event topic dialect must be at most {MaxEventTopicDialectLength} characters.");
+            }
+            if (metadata.EventTopicNamespaces is { } namespaces)
+            {
+                Require(namespaces.Count is > 0 and <= MaxEventTopicNamespaces,
+                    $"Radar {id}: the event filter declares 1..{MaxEventTopicNamespaces} namespace prefixes.");
+                foreach (var (prefix, uri) in namespaces)
+                {
+                    Require(NamespacePrefixPattern().IsMatch(prefix),
+                        $"Radar {id}: event topic namespace prefix '{prefix}' is not an XML prefix.");
+                    Require(uri.Length is >= 1 and <= 256 && Uri.TryCreate(uri, UriKind.Absolute, out _),
+                        $"Radar {id}: event topic namespace '{uri}' must be an absolute URI of at most 256 characters.");
+                }
+            }
         }
         if (radar.AnalyticsModuleName is { } module)
             Require(module.Length is >= 1 and <= 64, $"Radar {id}: analytics module name must be 1..64 characters.");

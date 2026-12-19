@@ -551,8 +551,10 @@ the radar. Objects come from the world model, not from any camera's view: hidden
 When the metadata configuration has `Events` enabled, a radar's metadata track also carries
 `tt:Event` documents, each a `wsnt:NotificationMessage` for `tns1:Media/ProfileChanged` or
 `tns1:Media/ConfigurationChanged`; `Events` absent sends none, `Events` without a filter sends all
-topics, and `Events` with a `TopicExpression` filter sends only matching topics. They are sent even
-while the analytics flag is off.
+topics, and `Events` with a `TopicExpression` filter sends only matching topics. Every
+`TopicExpression` in the filter is kept, its namespace prefixes are resolved where the client
+declared them (ONVIF topics are stored as `tns1`), and an unsupported dialect is refused. They are
+sent even while the analytics flag is off.
 
 ### H.264
 

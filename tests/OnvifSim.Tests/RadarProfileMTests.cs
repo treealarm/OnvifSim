@@ -22,6 +22,7 @@ internal static class RadarProfileMSupport
     public const string GroundTruthType = "ons:GroundTruth";
     public const string ConfigurationChangedTopic = "tns1:Media/ConfigurationChanged";
     public const string ProfileChangedTopic = "tns1:Media/ProfileChanged";
+    public const string TopicsNamespace = "http://www.onvif.org/ver10/topics";
     public const string ConcreteSetDialect = "http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet";
     public const string ProfileToken = RadarOnvifTest.ProfileToken;
     public const string VideoSourceConfigToken = RadarOnvifTest.VideoSourceConfigurationToken;
@@ -114,7 +115,10 @@ public class RadarProfileMModelTests
     private const string CourtScope = "onvif://www.onvif.org/location/court";
     private const string ModuleName = "groundtruth-1";
     private const string EventExpression = "tns1:Media/ConfigurationChanged";
+    private const string SecondEventExpression = "tns1:Media/ProfileChanged";
     private const string EventDialect = "http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet";
+    private const string NamespacePrefix = "ns1";
+    private const string EventNamespace = "http://www.onvif.org/ver10/topics";
     private const int MaxScopes = DeviceIdentity.MaxConfigurableScopes;
     private const int OnvifBasePort = 8001;
     private const int DefaultRtspPort = 8554;
@@ -147,8 +151,9 @@ public class RadarProfileMModelTests
                 Name = "metadata alternate",
                 Analytics = false,
                 EventStreamingEnabled = true,
-                EventTopicExpression = EventExpression,
+                EventTopicExpressions = [EventExpression, SecondEventExpression],
                 EventTopicDialect = EventDialect,
+                EventTopicNamespaces = new Dictionary<string, string> { [NamespacePrefix] = EventNamespace },
             },
             AnalyticsModuleName = ModuleName,
         };
@@ -162,8 +167,9 @@ public class RadarProfileMModelTests
         Assert.Equal(RadarDiscoveryMode.NonDiscoverable, back.DiscoveryMode);
         Assert.Equal(radar.ProfileConfigurations, back.ProfileConfigurations);
         Assert.Equal(radar.ProfileName, back.ProfileName);
-        Assert.Equal(EventExpression, back.Metadata!.EventTopicExpression);
+        Assert.Equal(radar.Metadata!.EventTopicExpressions, back.Metadata!.EventTopicExpressions);
         Assert.Equal(EventDialect, back.Metadata.EventTopicDialect);
+        Assert.Equal(radar.Metadata.EventTopicNamespaces, back.Metadata.EventTopicNamespaces);
         Assert.False(back.Metadata.Analytics);
         Assert.True(back.Metadata.EventStreamingEnabled);
         Assert.Equal(ModuleName, back.AnalyticsModuleName);
@@ -761,6 +767,57 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
         await Assert.ThrowsAsync<TimeoutException>(async () =>
             await client.ReadPacketAsync().WaitAsync(TimeSpan.FromMilliseconds(500)));
+    }
+
+    [Fact]
+    public async Task MetadataEvents_FilterResolvesPrefixesAndKeepsEveryExpression()
+    {
+        const string Prefix = "media";
+        const string ProfileChanged = "ProfileChanged";
+        const string ConfigurationChanged = "ConfigurationChanged";
+        string filter =
+            $"<wsnt:TopicExpression Dialect=\"{RadarProfileMSupport.ConcreteSetDialect}\">{Prefix}:Media/{ProfileChanged}</wsnt:TopicExpression>" +
+            $"<wsnt:TopicExpression Dialect=\"{RadarProfileMSupport.ConcreteSetDialect}\">{RadarProfileMSupport.ConfigurationChangedTopic}</wsnt:TopicExpression>";
+        var response = await RadarOnvifTest.PostAsync(factory, RadarId,
+            WithNamespace(SetMetadataFilterBody(filter, $"xmlns:{Prefix}=\"{RadarProfileMSupport.TopicsNamespace}\""),
+                RadarOnvifTest.Media2Namespace),
+            path: RadarProfileMSupport.Media2Path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var saved = await GetMetadataAsync();
+        var expressions = RadarOnvifTest.AllByLocalName(saved, "TopicExpression").ToList();
+        Assert.Equal(2, expressions.Count);
+        Assert.Contains(expressions, e => e.Value.Trim().EndsWith($"Media/{ProfileChanged}", StringComparison.Ordinal));
+        Assert.Contains(expressions, e => e.Value.Trim().EndsWith($"Media/{ConfigurationChanged}", StringComparison.Ordinal));
+
+        await using var client = await PlayMetadataTrackAsync();
+        await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+        var (_, configurationTopic) = await ReadMetadataEventAsync(client);
+        Assert.EndsWith(ConfigurationChanged, configurationTopic, StringComparison.Ordinal);
+        await PostMedia2($"<AddConfiguration><ProfileToken>{RadarProfileMSupport.ProfileToken}</ProfileToken>" +
+                         $"<Name>{ChangedProfileName}</Name></AddConfiguration>");
+        var (_, profileTopic) = await ReadMetadataEventAsync(client);
+        Assert.EndsWith(ProfileChanged, profileTopic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MetadataConfiguration_RefusesAnUnsupportedTopicDialect()
+    {
+        string filter = "<wsnt:TopicExpression Dialect=\"urn:onvifsim:unsupported\">tns1:Media/ProfileChanged</wsnt:TopicExpression>";
+        var response = await RadarOnvifTest.PostAsync(factory, RadarId,
+            WithNamespace(SetMetadataFilterBody(filter), RadarOnvifTest.Media2Namespace),
+            path: RadarProfileMSupport.Media2Path);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("InvalidArgVal", await RadarProfileMSupport.SubcodesAsync(response));
+    }
+
+    private static string SetMetadataFilterBody(string filter, string extraNamespaces = "")
+    {
+        return $"<SetMetadataConfiguration xmlns:tt=\"{RadarOnvifTest.SchemaNamespace}\" " +
+               $"xmlns:wsnt=\"http://docs.oasis-open.org/wsn/b-2\" {extraNamespaces}>" +
+               $"<Configuration token=\"{RadarProfileMSupport.MetadataConfigToken}\">" +
+               "<tt:UseCount>1</tt:UseCount><tt:Events><tt:Filter>" + filter + "</tt:Filter></tt:Events>" +
+               "<tt:Analytics>false</tt:Analytics></Configuration></SetMetadataConfiguration>";
     }
 
     [Fact]

@@ -362,17 +362,20 @@ public sealed class RadarModel
 
 // The radar's metadata configuration as changed over ONVIF: its name, whether the metadata track
 // carries analytics, whether it carries events (the Events element was present; if no topic
-// expression is stored, all events are sent), and the single event topic filter requested. Other
-// fields are fixed.
+// expression is stored, all events are sent), and the event topic filter requested. Expressions are
+// normalized to the tns1 prefix for ONVIF topics; EventTopicNamespaces maps any other generated
+// prefix back to its XML namespace. Other fields are fixed.
 public sealed class RadarMetadataModel
 {
     public string Name { get; set; } = "Metadata";
     public bool Analytics { get; set; } = true;
     public bool EventStreamingEnabled { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? EventTopicExpression { get; set; }
+    public List<string>? EventTopicExpressions { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EventTopicDialect { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? EventTopicNamespaces { get; set; }
 }
 
 public sealed class UserModel

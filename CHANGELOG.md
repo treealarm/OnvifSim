@@ -5,12 +5,15 @@
 - **Profile M review fixes.** The radar's RTSP stream now follows the Media2 profile's configuration
   set: removing `Metadata` or `VideoEncoder` drops the corresponding track, removing `Analytics`
   stops ground-truth documents, and restoring them brings the tracks back. `Metadata_1`'s `Events`
-  presence is now distinct from an absent element (all events vs none), its topic filter is applied,
-  and events are delivered in the metadata stream as `tt:Event` documents even while analytics is
-  off. `SystemReboot`, device removal and listener moves close the device's HTTP tunnels before
-  Kestrel stops; tunnel creation is atomic (one GET per tunnel, a second GET gets 409), unpaired
-  tunnels expire, malformed POSTs close the tunnel, and a client that waits for the POST response
-  before sending its body gets an early `200`. `RemoveConfiguration` checks the token per
+  presence is now distinct from an absent element (all events vs none), its topic filter is applied
+  with every `TopicExpression` kept, namespace prefixes resolved from the SOAP request and
+  unsupported dialects refused, and events are delivered in the metadata stream as `tt:Event`
+  documents even while analytics is off. `SystemReboot`, device removal and listener moves close the
+  device's HTTP tunnels before Kestrel stops and refuse new tunnels until its listener is back;
+  tunnel creation is atomic (one GET per tunnel, a second GET gets 409), unpaired tunnels expire
+  without racing a GET that attaches at the timeout, malformed POSTs (including base64 data after
+  padding) close the tunnel, and a client that waits for the POST response before sending its body
+  gets an early `200`. `RemoveConfiguration` checks the token per
   configuration type; read-modify-write ONVIF operations run inside one `WorldStore.Update`;
   analytics modules require `Type` and `Parameters`; no-op changes raise no Media events; and
   `GetVideoEncoderConfigurationOptions`/`GetMetadataConfigurationOptions` filter by the profile's
