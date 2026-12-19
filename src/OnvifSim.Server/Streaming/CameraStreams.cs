@@ -229,6 +229,9 @@ public sealed class CameraStreams(
             await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
             {
                 if (frame.Metadata is not { } document) continue;
+                // A client may switch the metadata configuration's analytics flag off over Media2;
+                // the track sends nothing while it is off and resumes with the next full document.
+                if (scene.FindRadar(radarId) is { } radar && !RadarMedia.EffectiveMetadata(radar).Analytics) continue;
                 bool first = previous == null;
                 if (frame.SynchronizationPoint || first || IsWorthSendingRadar(frame, previous, lastSent))
                 {

@@ -14,7 +14,8 @@ namespace OnvifSim.Onvif;
 public sealed class OnvifRequestContext(
     OnvifDevice device, CameraModel? camera, RadarModel? radar,
     WorldStore store, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, DeviceIoController deviceIo,
-    AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, HttpRequest request, int rtspPort, bool hasH264)
+    AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, HttpRequest request, int rtspPort, bool hasH264,
+    Func<string, Task> rebootDevice)
 {
     public OnvifDevice Device => device;
 
@@ -46,6 +47,11 @@ public sealed class OnvifRequestContext(
     public string Path => request.Path.Value ?? "";
     // Ends when the client gives up on the request, for an operation that waits.
     public CancellationToken Aborted => request.HttpContext.RequestAborted;
+    // Work that must run once the SOAP response has been sent (SystemReboot).
+    public Action? AfterResponse { get; set; }
+    public bool IsHttps => request.IsHttps;
+    // Restarts the virtual device after SystemReboot's response was written.
+    public Task RebootDevice(string deviceId) => rebootDevice(deviceId);
     // The services this device has: only the ones for its kind, and PTZ only on a PTZ camera.
     public IReadOnlyList<OnvifServiceInfo> Services => dispatcher.Services
         .Where(s => s.Listed && s.Serves(device.Kind) && (!s.RequiresPtz || HasPtz)).ToList();
@@ -62,13 +68,15 @@ public sealed class OnvifRequestContext(
     // What the service's GetServiceCapabilities returns, for GetServices with IncludeCapability.
     public XmlElement? ServiceCapabilities(string serviceNamespace) => dispatcher.ServiceCapabilities(serviceNamespace, this);
 
-    public string XAddr(string servicePath) => $"http://{Authority}/onvif/{servicePath}";
+    public string XAddr(string servicePath) => HttpUri("onvif/" + servicePath);
+    // An address on the HTTP(S) web service port, with the scheme the request arrived over.
+    public string HttpUri(string path) => $"{(request.IsHttps ? "https" : "http")}://{Authority}/{EscapePath(path)}";
     // A stream's RTSP address on the device's own RTSP port; its path is the stream's, not its id.
     public string StreamUriOf(string path) => $"rtsp://{HostName}:{rtspPort}/{EscapePath(path)}";
     // The camera's snapshot URL; a radar hands out the same path through XAddr("snapshot.jpg") because
     // the camera-only properties below check the device kind.
     public string SnapshotUri => IsCamera
-        ? $"http://{Authority}/onvif/snapshot.jpg"
+        ? HttpUri("onvif/snapshot.jpg")
         : throw new InvalidOperationException($"Device '{device.Id}' is not a camera.");
     // The camera's recording, as Replay.GetReplayUri hands it out (Streaming.ReplayStreams).
     public string ReplayUri => StreamUriOf(CameraStreamsModel.ReplayPath(Camera));

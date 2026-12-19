@@ -28,6 +28,7 @@ internal static class RadarOnvifTest
     public const string Media1Namespace = "http://www.onvif.org/ver10/media/wsdl";
     public const string Media2Namespace = "http://www.onvif.org/ver20/media/wsdl";
     public const string AnalyticsNamespace = "http://www.onvif.org/ver20/analytics/wsdl";
+    public const string EventsNamespace = "http://www.onvif.org/ver10/events/wsdl";
     public const string SchemaNamespace = "http://www.onvif.org/ver10/schema";
     public const string SoapNamespace = "http://www.w3.org/2003/05/soap-envelope";
     public const string ExtensionNamespace = "urn:onvifsim";
@@ -45,6 +46,7 @@ internal static class RadarOnvifTest
     public static readonly XNamespace Device = DeviceNamespace;
     public static readonly XNamespace Media2 = Media2Namespace;
     public static readonly XNamespace Analytics = AnalyticsNamespace;
+    public static readonly XNamespace Events = EventsNamespace;
     public static readonly XNamespace Schema = SchemaNamespace;
 
     public static async Task WaitForPortAsync(SimFactory factory, string deviceId = RadarId)
@@ -133,7 +135,11 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         var services = RadarOnvifTest.AllByLocalName(document.Root!, "Service").ToList();
         var namespaces = services.Select(s => s.Elements().Single(e => e.Name.LocalName == "Namespace").Value).ToList();
         Assert.Equal(
-            new[] { RadarOnvifTest.DeviceNamespace, RadarOnvifTest.Media2Namespace, RadarOnvifTest.AnalyticsNamespace }.Order(),
+            new[]
+            {
+                RadarOnvifTest.DeviceNamespace, RadarOnvifTest.Media2Namespace, RadarOnvifTest.AnalyticsNamespace,
+                RadarOnvifTest.EventsNamespace,
+            }.Order(),
             namespaces.Order());
         Assert.All(services, s => Assert.StartsWith($"http://127.0.0.1:{RadarOnvifTest.PortOf(factory)}/onvif/",
             s.Elements().Single(e => e.Name.LocalName == "XAddr").Value));
@@ -192,7 +198,8 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
             $"<GetCapabilities xmlns=\"{RadarOnvifTest.DeviceNamespace}\"><Category>All</Category></GetCapabilities>");
         var body = RadarOnvifTest.ResponseBody(capabilities);
         Assert.NotNull(RadarOnvifTest.ByLocalName(body, "Device"));
-        foreach (var absent in new[] { "Events", "Media", "Imaging", "PTZ", "Extension" })
+        Assert.NotNull(RadarOnvifTest.ByLocalName(body, "Events"));
+        foreach (var absent in new[] { "Media", "Imaging", "PTZ", "Extension" })
             Assert.Null(RadarOnvifTest.AllByLocalName(body, absent).FirstOrDefault());
         var io = RadarOnvifTest.ByLocalName(body, "IO");
         Assert.Equal(RadarOnvifTest.Zero, io.Elements().Single(e => e.Name.LocalName == "InputConnectors").Value);
@@ -216,16 +223,16 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
     }
 
     [Fact]
-    public async Task Scopes_CarryAnalyticsAndHardware_WithoutProfileMOrNvt()
+    public async Task Scopes_CarryProfileMAndAnalytics_WithoutNvt()
     {
         var document = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
             $"<GetScopes xmlns=\"{RadarOnvifTest.DeviceNamespace}\"/>");
         var scopes = RadarOnvifTest.AllByLocalName(document.Root!, "ScopeItem").Select(s => s.Value).ToList();
+        Assert.Contains(DeviceIdentity.ProfileMScope, scopes);
         Assert.Contains("onvif://www.onvif.org/type/analytics", scopes);
         Assert.Contains($"onvif://www.onvif.org/hardware/{RadarOnvifTest.ExpectedHardware}", scopes);
         Assert.Contains($"onvif://www.onvif.org/name/{Uri.EscapeDataString(RadarOnvifTest.RadarName)}", scopes);
         Assert.Contains("onvif://www.onvif.org/location/OnvifSim", scopes);
-        Assert.DoesNotContain(scopes, s => s.Contains("Profile/M", StringComparison.Ordinal));
         Assert.DoesNotContain(scopes, s => s.Contains("Network_Video_Transmitter", StringComparison.Ordinal));
     }
 
@@ -323,9 +330,21 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
             $"<SetMetadataConfiguration xmlns=\"{ns}\" xmlns:tt=\"{tt}\"><Configuration token=\"{RadarOnvifTest.MetadataConfigurationToken}\">" +
             $"<tt:Name>{RadarOnvifTest.MetadataName}</tt:Name><tt:UseCount>1</tt:UseCount><tt:Analytics>{RadarOnvifTest.True}</tt:Analytics></Configuration></SetMetadataConfiguration>");
         Assert.NotNull(accepted);
-        var refused = await RadarOnvifTest.PostAsync(factory, RadarOnvifTest.RadarId,
+        var disabled = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
             $"<SetMetadataConfiguration xmlns=\"{ns}\" xmlns:tt=\"{tt}\"><Configuration token=\"{RadarOnvifTest.MetadataConfigurationToken}\">" +
             $"<tt:Name>{RadarOnvifTest.MetadataName}</tt:Name><tt:UseCount>1</tt:UseCount><tt:Analytics>{RadarOnvifTest.False}</tt:Analytics></Configuration></SetMetadataConfiguration>");
+        Assert.NotNull(disabled);
+        var readBack = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
+            $"<GetMetadataConfigurations xmlns=\"{ns}\"/>");
+        Assert.Equal(RadarOnvifTest.False, RadarOnvifTest.ByLocalName(RadarOnvifTest.ResponseBody(readBack), "Analytics").Value);
+        await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
+            $"<SetMetadataConfiguration xmlns=\"{ns}\" xmlns:tt=\"{tt}\"><Configuration token=\"{RadarOnvifTest.MetadataConfigurationToken}\">" +
+            $"<tt:Name>{RadarOnvifTest.MetadataName}</tt:Name><tt:UseCount>1</tt:UseCount><tt:Analytics>{RadarOnvifTest.True}</tt:Analytics></Configuration></SetMetadataConfiguration>");
+        var refused = await RadarOnvifTest.PostAsync(factory, RadarOnvifTest.RadarId,
+            $"<SetMetadataConfiguration xmlns=\"{ns}\" xmlns:tt=\"{tt}\"><Configuration token=\"{RadarOnvifTest.MetadataConfigurationToken}\">" +
+            $"<tt:Name>{RadarOnvifTest.MetadataName}</tt:Name><tt:UseCount>1</tt:UseCount>" +
+            "<tt:PTZStatus><tt:Status>true</tt:Status></tt:PTZStatus>" +
+            $"<tt:Analytics>{RadarOnvifTest.True}</tt:Analytics></Configuration></SetMetadataConfiguration>");
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
         Assert.Contains("ter:ConfigModify", await RadarOnvifTest.SubcodesAsync(refused));
     }
@@ -348,6 +367,11 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
             .Single(p => p.Elements().First(e => e.Name.LocalName == "Name").Value == "RTSP");
         var expectedPort = factory.Services.GetRequiredService<RtspServer>().Port;
         Assert.Equal(expectedPort.ToString(), rtsp.Elements().First(e => e.Name.LocalName == "Port").Value);
+        var https = RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(protocols), "NetworkProtocols")
+            .Single(p => p.Elements().First(e => e.Name.LocalName == "Name").Value == "HTTPS");
+        Assert.Equal(RadarOnvifTest.True, https.Elements().First(e => e.Name.LocalName == "Enabled").Value);
+        Assert.Equal(RadarOnvifTest.PortOf(factory).ToString(),
+            https.Elements().First(e => e.Name.LocalName == "Port").Value);
     }
 
     [Fact]
@@ -361,10 +385,11 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         var uri = RadarOnvifTest.ByLocalName(RadarOnvifTest.ResponseBody(stream), "Uri").Value;
         Assert.Equal($"rtsp://127.0.0.1:{rtspPort}/{RadarOnvifTest.RadarId}", uri);
 
-        var rejected = await RadarOnvifTest.PostAsync(factory, RadarOnvifTest.RadarId,
+        var overHttp = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
             $"<GetStreamUri xmlns=\"{ns}\"><Protocol>RtspOverHttp</Protocol><ProfileToken>{RadarOnvifTest.ProfileToken}</ProfileToken></GetStreamUri>",
             path: "media2_service");
-        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal($"http://127.0.0.1:{RadarOnvifTest.PortOf(factory)}/{RadarOnvifTest.RadarId}",
+            RadarOnvifTest.ByLocalName(RadarOnvifTest.ResponseBody(overHttp), "Uri").Value);
 
         var snapshotUri = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
             $"<GetSnapshotUri xmlns=\"{ns}\"><ProfileToken>{RadarOnvifTest.ProfileToken}</ProfileToken></GetSnapshotUri>",
@@ -567,7 +592,7 @@ public class RadarDiscoveryTests(RadarDiscoverySimFactory factory) : IClassFixtu
         Assert.Contains("Device", advertisedTypes);
         var scopes = match.Element(Disc + "Scopes")!.Value;
         Assert.Contains("onvif://www.onvif.org/type/analytics", scopes);
-        Assert.DoesNotContain("Profile/M", scopes);
+        Assert.Contains(DeviceIdentity.ProfileMScope, scopes);
         Assert.DoesNotContain("Network_Video_Transmitter", scopes);
     }
 

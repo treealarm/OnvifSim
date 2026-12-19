@@ -96,7 +96,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
     {
         var categories = request.Category is { Length: > 0 } c ? c : [CapabilityCategory.All];
         CapabilityCategory[] offered = IsRadar
-            ? [CapabilityCategory.All, CapabilityCategory.Device]
+            ? [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events]
             : context.HasPtz
                 ? [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging, CapabilityCategory.PTZ]
                 : [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging];
@@ -110,7 +110,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
             Capabilities = new Capabilities
             {
                 Device = Wants(CapabilityCategory.Device) ? DeviceCapabilities() : null,
-                Events = !IsRadar && Wants(CapabilityCategory.Events)
+                Events = Wants(CapabilityCategory.Events)
                     ? new EventCapabilities
                     {
                         XAddr = context.XAddr("event_service"),
@@ -140,11 +140,23 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
         };
     }
 
-    public GetScopesResponse GetScopes(GetScopesRequest request) => new()
+    public GetScopesResponse GetScopes(GetScopesRequest request)
     {
-        Scopes = (IsRadar ? DeviceIdentity.Scopes(context.Radar) : DeviceIdentity.Scopes(context.Camera))
-            .Select(s => new Scope { ScopeDef = ScopeDefinition.Fixed, ScopeItem = s }).ToArray(),
-    };
+        if (IsRadar)
+            return new GetScopesResponse
+            {
+                Scopes =
+                [
+                    .. DeviceIdentity.FixedScopes(context.Radar).Select(s => new Scope { ScopeDef = ScopeDefinition.Fixed, ScopeItem = s }),
+                    .. DeviceIdentity.ConfigurableScopes(context.Radar).Select(s => new Scope { ScopeDef = ScopeDefinition.Configurable, ScopeItem = s }),
+                ],
+            };
+        return new GetScopesResponse
+        {
+            Scopes = DeviceIdentity.Scopes(context.Camera)
+                .Select(s => new Scope { ScopeDef = ScopeDefinition.Fixed, ScopeItem = s }).ToArray(),
+        };
+    }
 
     public GetEndpointReferenceResponse GetEndpointReference(GetEndpointReferenceRequest request) => new()
     {
@@ -196,11 +208,17 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
 
     public GetNetworkProtocolsResponse GetNetworkProtocols(GetNetworkProtocolsRequest request) => new()
     {
-        NetworkProtocols =
-        [
-            new NetworkProtocol { Name = NetworkProtocolType.HTTP, Enabled = true, Port = [context.LocalPort] },
-            new NetworkProtocol { Name = NetworkProtocolType.RTSP, Enabled = true, Port = [context.RtspPort] },
-        ],
+        NetworkProtocols = IsRadar
+            ? [
+                new NetworkProtocol { Name = NetworkProtocolType.HTTP, Enabled = true, Port = [context.LocalPort] },
+                // The radar's ONVIF listener accepts TLS on the same port (RTSP over HTTPS streaming).
+                new NetworkProtocol { Name = NetworkProtocolType.HTTPS, Enabled = true, Port = [context.LocalPort] },
+                new NetworkProtocol { Name = NetworkProtocolType.RTSP, Enabled = true, Port = [context.RtspPort] },
+            ]
+            : [
+                new NetworkProtocol { Name = NetworkProtocolType.HTTP, Enabled = true, Port = [context.LocalPort] },
+                new NetworkProtocol { Name = NetworkProtocolType.RTSP, Enabled = true, Port = [context.RtspPort] },
+            ],
     };
 
     public GetDNSResponse GetDNS(GetDNSRequest request) => new() { DNSInformation = new DNSInformation { FromDHCP = false } };

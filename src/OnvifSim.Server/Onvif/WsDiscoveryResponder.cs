@@ -138,14 +138,16 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
         logger.LogDebug("WS-Discovery: Probe from {Sender}, {Count} device(s) answered", sender, answered);
     }
 
-    // Cameras and radars as WS-Discovery sees them; only a camera can be offline in the simulated network.
+    // Cameras and radars as WS-Discovery sees them; only a camera can be offline in the simulated
+    // network, and a radar in NonDiscoverable mode neither answers Probes nor announces itself.
     private IEnumerable<(string Id, IReadOnlyList<string> Scopes, bool Online)> DiscoverableDevices()
     {
         var world = scene.Current.World;
         foreach (var camera in world.Cameras)
             yield return (camera.Id, DeviceIdentity.Scopes(camera), network.IsOnline(camera.Id));
         foreach (var radar in world.Radars)
-            yield return (radar.Id, DeviceIdentity.Scopes(radar), true);
+            if (radar.DiscoveryMode == RadarDiscoveryMode.Discoverable)
+                yield return (radar.Id, DeviceIdentity.Scopes(radar), true);
     }
 
     // An empty Types matches everything; otherwise a device matches NetworkVideoTransmitter or Device.
@@ -167,7 +169,7 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
             if (host.PortOf(camera.Id) is { } port)
                 serving[camera.Id] = new Announced(camera.Id, DeviceIdentity.Scopes(camera), host.AddressOf(camera.Id), port);
         foreach (var radar in world.Radars)
-            if (host.PortOf(radar.Id) is { } port)
+            if (radar.DiscoveryMode == RadarDiscoveryMode.Discoverable && host.PortOf(radar.Id) is { } port)
                 serving[radar.Id] = new Announced(radar.Id, DeviceIdentity.Scopes(radar), host.AddressOf(radar.Id), port);
         lock (_announced)
         {
@@ -178,7 +180,8 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
             }
             foreach (var (id, device) in serving)
             {
-                if (_announced.TryGetValue(id, out var announced) && announced.Address == device.Address && announced.Port == device.Port) continue;
+                if (_announced.TryGetValue(id, out var announced) && announced.Address == device.Address && announced.Port == device.Port
+                    && announced.Scopes.SequenceEqual(device.Scopes, StringComparer.Ordinal)) continue;
                 foreach (var address in MulticastInterfaces())
                     SendToGroup(Envelope(
                         Header("http://schemas.xmlsoap.org/ws/2005/04/discovery/Hello", DiscoveryUrn, null),

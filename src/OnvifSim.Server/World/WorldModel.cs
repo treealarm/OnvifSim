@@ -318,8 +318,12 @@ public sealed class CameraModel
     public int RecordingRetentionHours { get; set; } = 1;
 }
 
+public enum RadarDiscoveryMode { Discoverable, NonDiscoverable }
+
 // A virtual radar: a separate ONVIF device that publishes ground truth for the whole world. It has
-// no place of its own in the world and no video settings: the view it publishes is fixed.
+// no place of its own in the world and no video settings: the view it publishes is fixed. The
+// ONVIF Profile M settings clients may change are kept here, so they survive a restart like a
+// camera's ONVIF settings.
 public sealed class RadarModel
 {
     public string Id { get; set; } = "";
@@ -335,6 +339,37 @@ public sealed class RadarModel
     public int RtspPort { get; set; }
     // Accounts the radar accepts on RTSP (and on ONVIF). No users: the radar asks for no credentials.
     public List<UserModel> Users { get; set; } = [];
+    // Configurable discovery scopes; null keeps the default location scope, an empty list removes it.
+    // The fixed scopes (Profile/M, type, hardware, name) are derived from the device and never stored.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Scopes { get; set; }
+    public RadarDiscoveryMode DiscoveryMode { get; set; } = RadarDiscoveryMode.Discoverable;
+    // Configurations present in the fixed Radar View profile, by Media2 type name. Null means all
+    // four (VideoSource, VideoEncoder, Analytics, Metadata), an empty list an empty profile.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ProfileConfigurations { get; set; }
+    // The profile's name; null keeps "Radar View".
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProfileName { get; set; }
+    // Settings of Metadata_1 changed over ONVIF; null keeps the defaults.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RadarMetadataModel? Metadata { get; set; }
+    // Name of the single supported analytics module instance (type urn:onvifsim:GroundTruth); null
+    // means the analytics configuration has no module.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AnalyticsModuleName { get; set; }
+}
+
+// The radar's metadata configuration as changed over ONVIF: its name, whether the metadata track
+// carries analytics, and the single event topic filter requested. Other fields are fixed.
+public sealed class RadarMetadataModel
+{
+    public string Name { get; set; } = "Metadata";
+    public bool Analytics { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EventTopicExpression { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EventTopicDialect { get; set; }
 }
 
 public sealed class UserModel

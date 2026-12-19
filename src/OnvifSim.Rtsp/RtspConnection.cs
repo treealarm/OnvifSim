@@ -22,22 +22,33 @@ internal sealed class RtspConnection : IAsyncDisposable
     private static readonly string[] SupportedOptions = ["onvif-replay"];
     private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(10);
 
-    private readonly Socket _socket;
-    private readonly NetworkStream _stream;
+    private readonly Stream _stream;
     private readonly RtspServer _server;
     private readonly ILogger _logger;
+    private readonly bool _tunnelled;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _closed = new();
 
     public RtspConnection(Socket socket, RtspServer server, string listenerKey, ILogger logger)
+        : this(new NetworkStream(socket, ownsSocket: true), server, listenerKey, logger,
+            RtpUdpSockets.Normalize((IPEndPoint)socket.RemoteEndPoint!),
+            RtpUdpSockets.Normalize((IPEndPoint)socket.LocalEndPoint!), tunnelled: false)
     {
-        _socket = socket;
+    }
+
+    // A connection over an arbitrary duplex stream: used by the RTSP-over-HTTP tunnel, whose local
+    // port is the stream's RTSP port (not the HTTP port the tunnel arrived on) because the media
+    // source resolves streams by that port.
+    internal RtspConnection(Stream stream, RtspServer server, string listenerKey, ILogger logger,
+        IPEndPoint remoteEndPoint, IPEndPoint localEndPoint, bool tunnelled)
+    {
         ListenerKey = listenerKey;
-        _stream = new NetworkStream(socket, ownsSocket: true);
+        _stream = stream;
         _server = server;
         _logger = logger;
-        RemoteEndPoint = RtpUdpSockets.Normalize((IPEndPoint)socket.RemoteEndPoint!);
-        LocalEndPoint = RtpUdpSockets.Normalize((IPEndPoint)socket.LocalEndPoint!);
+        _tunnelled = tunnelled;
+        RemoteEndPoint = remoteEndPoint;
+        LocalEndPoint = localEndPoint;
     }
 
     public IPEndPoint RemoteEndPoint { get; }
@@ -233,6 +244,9 @@ internal sealed class RtspConnection : IAsyncDisposable
         if (header == null) return null;
         foreach (var spec in header.Split(','))
         {
+            // An HTTP tunnel carries the RTP stream interleaved in the RTSP connection (ONVIF
+            // Streaming: RTP/RTSP/HTTP/TCP conforms to RFC 2326 section 10.12).
+            if (_tunnelled && !spec.TrimStart().StartsWith("RTP/AVP/TCP", StringComparison.OrdinalIgnoreCase)) continue;
             var parts = spec.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 0 || parts.Contains("multicast", StringComparer.OrdinalIgnoreCase)) continue;
             var parameters = parts.Skip(1)

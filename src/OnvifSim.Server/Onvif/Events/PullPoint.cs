@@ -23,7 +23,7 @@ public sealed class PullPoint : IDisposable
     private readonly TimeProvider _time;
     private readonly WorldStore _store;
     private readonly Action<WorldModel> _onWorldChanged;
-    private readonly CameraAnalytics.Subscription _looks;
+    private readonly CameraAnalytics.Subscription? _looks;
     private readonly CancellationTokenSource _stop = new();
     private TaskCompletionSource _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _motion;
@@ -31,24 +31,28 @@ public sealed class PullPoint : IDisposable
     // The state each device of the camera was last seen in, to tell what changed.
     private readonly Dictionary<(string Topic, string Token), DeviceReading> _devices = [];
 
-    public PullPoint(string cameraId, Func<string, bool> wants, TimeSpan lifetime, CameraAnalytics analytics, TimeProvider time, WorldStore store)
+    public PullPoint(string deviceId, Func<string, bool> wants, TimeSpan lifetime, CameraAnalytics? analytics, TimeProvider time, WorldStore store)
     {
-        CameraId = cameraId;
+        DeviceId = deviceId;
         _time = time;
         _store = store;
         Extend(lifetime);
         _wants = wants;
-        // A new subscriber learns the current state of every property it asked for, devices included.
-        Enqueue(MotionEvents.Notifications(false, "Initialized", time.GetUtcNow(), wants));
-        Enqueue(DeviceStates(_store.Current, "Initialized"));
         _onWorldChanged = OnWorldChanged;
         _store.Changed += _onWorldChanged;
-        _looks = analytics.Subscribe();
-        _ = Task.Run(WatchAsync);
+        if (analytics != null)
+        {
+            // A new subscriber of a camera learns the current state of every property it asked for,
+            // devices included. A radar has no property events, so it starts with an empty queue.
+            Enqueue(MotionEvents.Notifications(false, "Initialized", time.GetUtcNow(), wants));
+            Enqueue(DeviceStates(_store.Current, "Initialized"));
+            _looks = analytics.Subscribe();
+            _ = Task.Run(WatchAsync);
+        }
     }
 
     public string Id { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
-    public string CameraId { get; }
+    public string DeviceId { get; }
 
     public DateTimeOffset TerminationTime
     {
@@ -74,10 +78,18 @@ public sealed class PullPoint : IDisposable
     // from the world now, so a change this point missed is repaired here.
     public void Synchronize()
     {
+        if (_looks == null) return;
         bool motion;
         lock (_gate) motion = _motion;
         Enqueue(MotionEvents.Notifications(motion, "Initialized", _time.GetUtcNow(), _wants));
         Enqueue(DeviceStates(_store.Current, "Initialized"));
+    }
+
+    // A notification published to the device (Media events): queued when the subscription's filter
+    // accepts its topic.
+    public void Notify(string topic, NotificationMessageHolderType notification)
+    {
+        if (_wants(topic)) Enqueue([notification]);
     }
 
     // Up to limit queued notifications, waiting up to timeout for the first one.
@@ -111,7 +123,7 @@ public sealed class PullPoint : IDisposable
     {
         _store.Changed -= _onWorldChanged;
         _stop.Cancel();
-        _looks.Dispose();
+        _looks?.Dispose();
     }
 
     // Every relay and every wired input of the camera as a notification, recording what each reads now.
@@ -161,12 +173,12 @@ public sealed class PullPoint : IDisposable
     // drives has none.
     private IEnumerable<(string Topic, string Token, DeviceReading Reading)> States(WorldModel world)
     {
-        var camera = DeviceIo.FindCamera(world, CameraId);
+        var camera = DeviceIo.FindCamera(world, DeviceId);
         if (camera is null) yield break;
         foreach (var relay in camera.RelayOutputs)
             yield return (DeviceEvents.RelayTopic, relay.Token, new DeviceReading(relay.Active, DeviceIo.ContactClosed(relay)));
         foreach (var input in camera.DigitalInputs)
-            if (DeviceIo.InputActive(world, CameraId, input.Token) is { } state)
+            if (DeviceIo.InputActive(world, DeviceId, input.Token) is { } state)
                 yield return (DeviceEvents.DigitalInputTopic, input.Token, new DeviceReading(state, null));
     }
 
@@ -175,9 +187,10 @@ public sealed class PullPoint : IDisposable
 
     private async Task WatchAsync()
     {
+        if (_looks is not { } looks) return;
         try
         {
-            await foreach (var look in _looks.Frames.ReadAllAsync(_stop.Token))
+            await foreach (var look in looks.Frames.ReadAllAsync(_stop.Token))
             {
                 if (look.Objects.Count > 0) _lastSeen = look.UtcTime;
                 bool motion = look.UtcTime - _lastSeen < MotionHold;

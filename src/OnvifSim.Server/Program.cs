@@ -86,9 +86,11 @@ builder.Services.AddSingleton<RtspServer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RtspServer>());
 builder.Services.AddSingleton<RtspHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RtspHost>());
+builder.Services.AddSingleton<HttpTunnelManager>();
 builder.Services.AddSingleton(sp => new OnvifDispatcher(
     [typeof(DeviceHandlers), typeof(CameraDeviceHandlers), typeof(DeviceIoHandlers), typeof(MediaHandlers),
      typeof(Media2Handlers), typeof(RadarMedia2Handlers), typeof(RadarVideoSourcesHandler), typeof(AnalyticsHandlers),
+     typeof(RadarDeviceHandlers),
      typeof(PtzHandlers), typeof(ImagingHandlers), typeof(EventHandlers), typeof(PullPointHandlers),
      typeof(SubscriptionManagerHandlers), typeof(RecordingHandlers), typeof(SearchHandlers), typeof(ReplayHandlers)],
     sp.GetRequiredService<HttpAuthenticator>(), sp.GetRequiredService<ILogger<OnvifDispatcher>>()));

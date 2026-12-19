@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Hosting;
@@ -155,6 +156,28 @@ public sealed class RtspServer(RtspServerOptions options, IRtspMediaSource media
         Task.WhenAll(_sessions.Values
             .Where(s => s.BelongsTo(connection))
             .Select(CloseSessionAsync));
+
+    // Serves one RTSP control connection tunneled over HTTP (Profile M RTP/RTSP/HTTP/TCP and
+    // RTP/RTSP/HTTPS/TCP). The transport is the decoded RTSP request stream in and the raw RTSP
+    // response/RTP stream out; localEndPoint carries the stream's RTSP port so the media source
+    // resolves the stream exactly as for a direct TCP connection.
+    public async Task ServeHttpTunnelAsync(IDuplexPipe transport, IPEndPoint remoteEndPoint, IPEndPoint localEndPoint,
+        CancellationToken stoppingToken)
+    {
+        await using var stream = new DuplexPipeStream(transport);
+        await using var connection = new RtspConnection(stream, this, $"http-tunnel:{localEndPoint.Port}", logger,
+            remoteEndPoint, localEndPoint, tunnelled: true);
+        logger.LogDebug("RTSP over HTTP {Client}: connected", connection.RemoteEndPoint);
+        try
+        {
+            await connection.RunAsync(stoppingToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "RTSP over HTTP {Client}: connection failed", connection.RemoteEndPoint);
+        }
+        logger.LogDebug("RTSP over HTTP {Client}: disconnected", connection.RemoteEndPoint);
+    }
 
     private void StartAcceptLoop(Listener listener)
     {

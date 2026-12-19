@@ -89,4 +89,34 @@ public sealed class OnvifFault(bool isSender, string[] subcodes, string reason) 
 
     public static OnvifFault InvalidToken(string token) =>
         new(true, ["InvalidArgVal", "InvalidToken"], $"No search with token '{token}'.");
+
+    public static OnvifFault FixedScope(string scope) =>
+        new(true, ["OperationProhibited", "FixedScope"], $"Scope '{scope}' is fixed and cannot be removed.");
+
+    public static OnvifFault NoScope(string scope) =>
+        new(true, ["InvalidArgVal", "NoScope"], $"Scope '{scope}' is not configured on this device.");
+
+    public static OnvifFault TooManyScopes(int maximum) =>
+        new(false, ["Action", "TooManyScopes"], $"The device holds at most {maximum} configurable scopes.");
+
+    public static OnvifFault IncompleteConfiguration(string token) =>
+        new(false, ["Action", "IncompleteConfiguration"], $"Profile '{token}' is not complete enough to stream.");
+
+    public static OnvifFault NameAlreadyExistent(string name) =>
+        new(true, ["InvalidArgVal", "NameAlreadyExistent"], $"An analytics module named '{name}' already exists.");
+
+    public static OnvifFault NameNotExistent(string name) =>
+        new(true, ["InvalidArgVal", "NameNotExistent"], $"No analytics module named '{name}'.");
+
+    public static OnvifFault TooManyModules(int maximum) =>
+        new(false, ["Action", "TooManyModules"], $"The analytics configuration holds at most {maximum} module(s).");
+
+    public static OnvifFault InvalidModule(string reason) =>
+        new(true, ["InvalidArgVal", "InvalidModule"], reason);
+
+    public static OnvifFault TypeChangeProhibited(string name) =>
+        new(false, ["Action", "TypeChangeProhibited"], $"The type of analytics module '{name}' cannot be changed.");
+
+    public static OnvifFault TypeNotExistent(string type) =>
+        new(true, ["InvalidArgVal", "TypeNotExistent"], $"No analytics module option type '{type}'.");
 }

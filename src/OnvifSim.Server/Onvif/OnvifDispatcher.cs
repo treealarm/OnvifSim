@@ -112,6 +112,12 @@ public sealed class OnvifDispatcher
                 response = pending.GetType().GetProperty(nameof(Task<object>.Result))!.GetValue(pending)!;
             }
             _logger.LogDebug("ONVIF {Device}: {Operation}", context.Device.Id, binding.Operation.Name);
+            if (context.AfterResponse is { } afterResponse)
+                http.Response.OnCompleted(() =>
+                {
+                    _ = Task.Run(afterResponse);
+                    return Task.CompletedTask;
+                });
             await WriteAsync(http, 200, envelopeNamespace, SoapEnvelope.Write(envelopeNamespace, w => binding.Operation.WriteResponse(w, response)));
         }
         catch (OnvifFault fault)

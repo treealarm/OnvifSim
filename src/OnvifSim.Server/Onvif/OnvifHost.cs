@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using OnvifSim.Analytics;
 using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Services;
@@ -20,7 +21,7 @@ namespace OnvifSim.Onvif;
 public sealed class OnvifHost(
     SimOptions options, WorldStore store, SceneState scene, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, CameraNetwork network,
     DeviceIoController deviceIo, AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, FeedManager feeds,
-    HttpAuthenticator authenticator, RtspServer rtsp, ILoggerFactory loggers) : IHostedService
+    HttpAuthenticator authenticator, RtspServer rtsp, HttpTunnelManager httpTunnels, ILoggerFactory loggers) : IHostedService
 {
     private sealed record Listener(string? RequestedAddress, int RequestedPort, int Port, WebApplication App);
 
@@ -92,6 +93,61 @@ public sealed class OnvifHost(
     // Called inside the store's lock: hand the work off, and let the reconcile read the latest world.
     private void OnWorldChanged(WorldModel world) => _ = ReconcileAsync();
 
+    // SystemReboot of a radar: close its RTSP sessions, end its radar session and pull points, then
+    // stop and recreate its ONVIF listener at the same endpoint (WS-Discovery sees Bye, then Hello).
+    // Everything the device serves comes back from the world model; other devices are untouched.
+    public async Task RebootDeviceAsync(string deviceId)
+    {
+        radarSessions.ShutdownRadar(deviceId);
+        pullPoints.RemoveAll(deviceId);
+
+        Listener? listener = null;
+        await _reconcileGate.WaitAsync();
+        try
+        {
+            var world = store.Current;
+            var radar = world.Radars.FirstOrDefault(r => string.Equals(r.Id, deviceId, StringComparison.OrdinalIgnoreCase));
+            if (radar != null)
+            {
+                int rtspPort = CameraStreamsModel.EffectiveRtspPort(radar, rtsp.Port);
+                string path = DeviceEndpoints.RadarPath(radar);
+                await rtsp.CloseSessionsAsync((port, segments) =>
+                    port == rtspPort && string.Equals(string.Join('/', segments), path, StringComparison.OrdinalIgnoreCase));
+            }
+            lock (_listeners) _listeners.Remove(deviceId, out listener);
+            if (listener != null) await StopListenerAsync(listener);
+        }
+        finally
+        {
+            _reconcileGate.Release();
+        }
+        ListenersChanged?.Invoke();
+        if (listener == null || _stopped) return;
+
+        var current = store.Current;
+        if (current.Radars.FirstOrDefault(r => string.Equals(r.Id, deviceId, StringComparison.OrdinalIgnoreCase)) is { } currentRadar)
+        {
+            await _reconcileGate.WaitAsync();
+            try
+            {
+                // The old listener may take a moment to release its port; retry briefly before giving up.
+                for (int attempt = 0; attempt < 5 && !_stopped; attempt++)
+                {
+                    await StartListenerAsync(deviceId, RequestedAddress(currentRadar), RequestedPort(current, currentRadar, options.OnvifBasePort));
+                    bool running;
+                    lock (_listeners) running = _listeners.ContainsKey(deviceId);
+                    if (running) break;
+                    await Task.Delay(100);
+                }
+            }
+            finally
+            {
+                _reconcileGate.Release();
+            }
+            ListenersChanged?.Invoke();
+        }
+    }
+
     private async Task ReconcileAsync()
     {
         await _reconcileGate.WaitAsync();
@@ -144,10 +200,11 @@ public sealed class OnvifHost(
         builder.Services.AddSingleton(loggers);
         // An "application started" per device would bury the log; the main application says it once.
         builder.Services.Configure<ConsoleLifetimeOptions>(o => o.SuppressStatusMessages = true);
+        var tls = new TlsSniffer(_logger);
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
         {
-            if (address == null) kestrel.ListenAnyIP(port);
-            else kestrel.Listen(IPAddress.Parse(address), port);
+            if (address == null) kestrel.ListenAnyIP(port, listen => listen.Use(tls.Middleware));
+            else kestrel.Listen(IPAddress.Parse(address), port, listen => listen.Use(tls.Middleware));
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = MaxRequestBytes;
         });
@@ -188,6 +245,16 @@ public sealed class OnvifHost(
             http.Abort();
             return;
         }
+        // RTSP over HTTP/HTTPS (Profile M): the GET/POST tunnel shares the ONVIF port and the radar
+        // stream path.
+        if (radar != null)
+        {
+            int streamPort = CameraStreamsModel.EffectiveRtspPort(radar, rtsp.Port);
+            var localAddress = http.Connection.LocalIpAddress ?? IPAddress.Loopback;
+            if (localAddress.IsIPv4MappedToIPv6) localAddress = localAddress.MapToIPv4();
+            if (await httpTunnels.TryHandleAsync(http, radar.Id, DeviceEndpoints.RadarPath(radar),
+                    new IPEndPoint(localAddress, streamPort))) return;
+        }
         var path = http.Request.Path.Value ?? "";
         if ((camera == null && radar == null) || !path.StartsWith("/onvif/", StringComparison.OrdinalIgnoreCase))
         {
@@ -209,7 +276,7 @@ public sealed class OnvifHost(
             ? CameraStreamsModel.EffectiveRtspPort(camera, rtsp.Port)
             : CameraStreamsModel.EffectiveRtspPort(radar!, rtsp.Port);
         await dispatcher.HandleAsync(http, new OnvifRequestContext(device, camera, radar, store, ptz, pullPoints, recordings, deviceIo,
-            analytics, radarSessions, dispatcher, http.Request, rtspPort, feeds.H264Available));
+            analytics, radarSessions, dispatcher, http.Request, rtspPort, feeds.H264Available, RebootDeviceAsync));
     }
 
     // The URL GetSnapshotUri hands out, protected by the device's users like everything else.

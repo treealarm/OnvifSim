@@ -313,6 +313,45 @@ public static partial class WorldValidation
         CheckBindAddress($"Radar {id}", radar.BindAddress, radar.RtspPort);
         Require(radar.RtspPort is >= 0 and <= 65535, $"Radar {id}: RTSP port {radar.RtspPort} is outside 0..65535.");
         CheckUsers($"Radar {id}", radar.Users);
+        CheckRadarScopes(radar);
+        CheckRadarProfile(radar);
+        if (radar.Metadata is { } metadata)
+        {
+            Require(metadata.Name is { Length: >= 1 and <= 64 }, $"Radar {id}: metadata configuration name must be 1..64 characters.");
+            Require(metadata.EventTopicExpression is null or { Length: <= 1024 }, $"Radar {id}: the event topic expression must be at most 1024 characters.");
+            Require(metadata.EventTopicDialect is null or { Length: <= 256 }, $"Radar {id}: the event topic dialect must be at most 256 characters.");
+            Require(metadata.EventTopicExpression is null || !string.IsNullOrWhiteSpace(metadata.EventTopicDialect),
+                $"Radar {id}: an event topic expression needs a dialect.");
+        }
+        if (radar.AnalyticsModuleName is { } module)
+            Require(module.Length is >= 1 and <= 64, $"Radar {id}: analytics module name must be 1..64 characters.");
+    }
+
+    // Configurable scopes are RFC 3986 URIs; fixed scopes are computed in DeviceIdentity and never
+    // stored, so only the stored ones are checked here.
+    private static void CheckRadarScopes(RadarModel radar)
+    {
+        if (radar.Scopes is not { } scopes) return;
+        Require(scopes.Count <= DeviceIdentity.MaxConfigurableScopes,
+            $"Radar {radar.Id}: at most {DeviceIdentity.MaxConfigurableScopes} configurable scopes are allowed.");
+        foreach (var scope in scopes)
+        {
+            Require(scope.Length is >= 1 and <= 255 && Uri.TryCreate(scope, UriKind.Absolute, out _),
+                $"Radar {radar.Id}: scope '{scope}' must be an absolute URI of at most 255 characters.");
+        }
+        RequireUnique(scopes, $"Radar {radar.Id}: scope");
+    }
+
+    // The fixed Radar View profile may have any subset of its configurations, each at most once.
+    private static void CheckRadarProfile(RadarModel radar)
+    {
+        Require(radar.ProfileName is null or { Length: >= 1 and <= 64 },
+            $"Radar {radar.Id}: profile name must be 1..64 characters.");
+        if (radar.ProfileConfigurations is not { } configurations) return;
+        foreach (var type in configurations)
+            Require(RadarMedia.ProfileConfigurationTypes.Contains(type, StringComparer.Ordinal),
+                $"Radar {radar.Id}: unknown profile configuration type '{type}', expected one of {string.Join(", ", RadarMedia.ProfileConfigurationTypes)}.");
+        RequireUnique(configurations, $"Radar {radar.Id}: profile configuration");
     }
 
     // An explicit bind address must be one concrete IP; a specific address needs an RTSP port of its

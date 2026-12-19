@@ -6,11 +6,11 @@ using OnvifSim.Onvif.Wsdl.Events;
 
 namespace OnvifSim.Onvif.Services;
 
-// Events (ver10): motion events through pull points, the way ONVIF Profile S clients read them. A client
-// creates a subscription here and then pulls from, renews and ends it at the address it was given
-// (PullPointHandlers, SubscriptionManagerHandlers). Notifications pushed to a client (Subscribe) are not
-// offered.
-[OnvifService(typeof(EventPortType), "event_service", 21, 12)]
+// Events (ver10) through pull points: motion and device events for a camera, the Media2 profile and
+// configuration events for a Profile M radar (MediaEvents). A client creates a subscription here and
+// then pulls from, renews and ends it at the address it was given (PullPointHandlers,
+// SubscriptionManagerHandlers). Notifications pushed to a client (Subscribe) are not offered.
+[OnvifService(typeof(EventPortType), "event_service", 21, 12, Kinds = new[] { OnvifDeviceKind.Camera, OnvifDeviceKind.Radar })]
 public sealed class EventHandlers(OnvifRequestContext context)
 {
     public const string SubscriptionPath = "event_service/subscription/";
@@ -25,7 +25,7 @@ public sealed class EventHandlers(OnvifRequestContext context)
             WSSubscriptionPolicySupport = false, WSSubscriptionPolicySupportSpecified = true,
             WSPausableSubscriptionManagerInterfaceSupport = false, WSPausableSubscriptionManagerInterfaceSupportSpecified = true,
             MaxNotificationProducers = 0, MaxNotificationProducersSpecified = true,
-            MaxPullPoints = PullPoints.MaxPerCamera, MaxPullPointsSpecified = true,
+            MaxPullPoints = PullPoints.MaxPerDevice, MaxPullPointsSpecified = true,
             PersistentNotificationStorage = false, PersistentNotificationStorageSpecified = true,
         },
     };
@@ -34,7 +34,12 @@ public sealed class EventHandlers(OnvifRequestContext context)
     {
         TopicNamespaceLocation = ["http://www.onvif.org/onvif/ver10/topics/topicns.xml"],
         FixedTopicSet = true,
-        TopicSet = new TopicSetType { Any = [.. MotionEvents.TopicSet().Any, .. DeviceEvents.TopicSet().Any] },
+        TopicSet = new TopicSetType
+        {
+            Any = context.IsRadar
+                ? [.. MediaEvents.TopicSet().Any]
+                : [.. MotionEvents.TopicSet().Any, .. DeviceEvents.TopicSet().Any],
+        },
         TopicExpressionDialect = TopicExpressionDialects,
         MessageContentFilterDialect = ["http://www.onvif.org/ver10/tev/messageContentFilter/ItemFilter"],
         MessageContentSchemaLocation = ["http://www.onvif.org/onvif/ver10/schema/onvif.xsd"],
@@ -43,7 +48,7 @@ public sealed class EventHandlers(OnvifRequestContext context)
     public CreatePullPointSubscriptionResponse CreatePullPointSubscription(CreatePullPointSubscriptionRequest request)
     {
         var pullPoints = context.PullPoints;
-        var subscription = pullPoints.Create(context.Camera.Id, request.Filter, pullPoints.LifetimeOf(request.InitialTerminationTime));
+        var subscription = pullPoints.Create(context.Device.Id, request.Filter, pullPoints.LifetimeOf(request.InitialTerminationTime));
         return new CreatePullPointSubscriptionResponse
         {
             SubscriptionReference = new EndpointReferenceType
@@ -59,12 +64,12 @@ public sealed class EventHandlers(OnvifRequestContext context)
     public static PullPoint SubscriptionOf(OnvifRequestContext context)
     {
         int at = context.Path.IndexOf(SubscriptionPath, StringComparison.OrdinalIgnoreCase);
-        return context.PullPoints.Find(context.Camera.Id, at < 0 ? null : context.Path[(at + SubscriptionPath.Length)..]);
+        return context.PullPoints.Find(context.Device.Id, at < 0 ? null : context.Path[(at + SubscriptionPath.Length)..]);
     }
 }
 
 // What a client does at its pull point's address: pull the notifications, ask for the current state again.
-[OnvifService(typeof(PullPointSubscription), "event_service", 21, 12, Listed = false)]
+[OnvifService(typeof(PullPointSubscription), "event_service", 21, 12, Listed = false, Kinds = new[] { OnvifDeviceKind.Camera, OnvifDeviceKind.Radar })]
 public sealed class PullPointHandlers(OnvifRequestContext context)
 {
     // The longest a PullMessages waits, whatever the client asks for.
@@ -103,7 +108,7 @@ public sealed class PullPointHandlers(OnvifRequestContext context)
 }
 
 // WS-BaseNotification's subscription manager at the same address: Renew and Unsubscribe.
-[OnvifService(typeof(Wsdl.Wsn.SubscriptionManager), "event_service", 21, 12, Listed = false)]
+[OnvifService(typeof(Wsdl.Wsn.SubscriptionManager), "event_service", 21, 12, Listed = false, Kinds = new[] { OnvifDeviceKind.Camera, OnvifDeviceKind.Radar })]
 public sealed class SubscriptionManagerHandlers(OnvifRequestContext context)
 {
     public Wsdl.Wsn.RenewResponse Renew(Wsdl.Wsn.RenewRequest request)

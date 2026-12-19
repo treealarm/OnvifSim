@@ -71,6 +71,19 @@ public sealed class RadarSessionManager
         foreach (var session in sessions) session.Shutdown();
     }
 
+    // Ends the one radar's session (SystemReboot): its subscribers end, a later subscriber starts a
+    // fresh session with ObjectIds counted from one again.
+    public void ShutdownRadar(string radarId)
+    {
+        RadarSession? session;
+        lock (_gate)
+        {
+            _sessions.TryGetValue(radarId, out session);
+            _sessions.Remove(radarId);
+        }
+        session?.Shutdown();
+    }
+
     // The synthetic top-down JPEG of the radar's view at the current moment, for snapshot.jpg.
     public byte[]? Snapshot(string radarId)
     {

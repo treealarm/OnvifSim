@@ -49,13 +49,25 @@ public static class DeviceIdentity
         "onvif://www.onvif.org/location/OnvifSim",
     ];
 
-    // A radar is an analytics device, not a camera: no Network_Video_Transmitter and no Profile/M
-    // (which would promise a Profile M-conformant product; the MVP is only a subset of its interfaces).
-    public static IReadOnlyList<string> Scopes(RadarModel radar) =>
+    public const string ProfileMScope = "onvif://www.onvif.org/Profile/M";
+    public const string DefaultLocationScope = "onvif://www.onvif.org/location/OnvifSim";
+    // ONVIF Core allows an arbitrary number of configurable scopes; the simulator keeps a sane cap.
+    public const int MaxConfigurableScopes = 32;
+
+    // A radar is an analytics device and, since M8, a Profile M device: it advertises Profile M, but
+    // still neither Network_Video_Transmitter nor a camera's type/video_encoder scope. Fixed scopes
+    // are derived from the device; configurable ones are stored in the radar model.
+    public static IReadOnlyList<string> FixedScopes(RadarModel radar) =>
     [
+        ProfileMScope,
         "onvif://www.onvif.org/type/analytics",
         $"onvif://www.onvif.org/hardware/{HardwareId(radar)}",
         $"onvif://www.onvif.org/name/{Uri.EscapeDataString(radar.Name.Length > 0 ? radar.Name : radar.Id)}",
-        "onvif://www.onvif.org/location/OnvifSim",
     ];
+
+    public static IReadOnlyList<string> ConfigurableScopes(RadarModel radar) =>
+        radar.Scopes ?? [DefaultLocationScope];
+
+    public static IReadOnlyList<string> Scopes(RadarModel radar) =>
+        [.. FixedScopes(radar), .. ConfigurableScopes(radar)];
 }

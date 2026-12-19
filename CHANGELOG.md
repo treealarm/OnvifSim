@@ -43,16 +43,20 @@
   (yaw/pitch/roll). Ticks are 10 Hz while there is something to report or delete, with a one-second
   heartbeat otherwise; `SetSynchronizationPoint` sends a full document to all subscribers of the
   session at once. A camera's metadata objects also now carry `UUID` (the world id).
-- **The radar is an ONVIF device in its own right.** Own ONVIF listener after the cameras, WS-
-  Discovery (`Types` `dn:NetworkVideoTransmitter tds:Device`, scopes `type/analytics`, hardware,
-  name, location — no `Profile/M` and no `Network_Video_Transmitter`), Device, Media2 (the fixed
-  “Radar View” profile) and Analytics (`GetSupportedMetadata` with vendor type `ons:GroundTruth`
-  and a deterministic sample frame) services, and camera-style authentication. It publishes
-  metadata **in the shape of ONVIF Profile M but is not a Profile M device**: the mandatory
-  operations `AddConfiguration`/`RemoveConfiguration`, analytics module and rule CRUD,
-  `SystemReboot`, discovery-mode and scope setters, the Event service and
-  `ProfileChanged`/`ConfigurationChanged` events, and RTSP over HTTP/HTTPS remain unimplemented and
-  are documented in the README.
+- **The radar is an ONVIF Profile M device.** Own ONVIF listener after the cameras, WS-Discovery
+  (`Types` `dn:NetworkVideoTransmitter tds:Device`, scopes `Profile/M`, `type/analytics`,
+  hardware, name, location — no `Network_Video_Transmitter`), Device, Media2 (the “Radar View”
+  profile) and Analytics (`GetSupportedMetadata` with vendor type `ons:GroundTruth` and a
+  deterministic sample frame), Event services, and camera-style authentication. It advertises
+  `onvif://www.onvif.org/Profile/M` and implements the Profile M mandatory set: configurable
+  scopes and `GetDiscoveryMode`/`SetDiscoveryMode`, `SystemReboot` as a controlled restart of the
+  virtual radar, `AddConfiguration`/`RemoveConfiguration` for the profile's configurations,
+  metadata configuration `Set` with its name, analytics flag and event filter, analytics module
+  management for the non-fixed `ons:GroundTruth` module, pull-point events
+  `tns1:Media/ProfileChanged` and `tns1:Media/ConfigurationChanged`, and an RTSP-over-HTTP tunnel
+  on the ONVIF port (base64 POST, raw GET; `RtspOverHttp` in `GetStreamUri`), serving both HTTP and
+  HTTPS (TLS is detected per connection and uses an ephemeral self-signed certificate). Open mode
+  with no users remains a documented simulator relaxation.
 - **The editor has an About box.** Its button in the header shows the version, the commit the build
   came from and the date the binary was built. The build date is stamped into the assembly when the
   sources change, so an incremental build with nothing to compile keeps the date of the binary it

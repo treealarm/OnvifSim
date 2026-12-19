@@ -25,13 +25,13 @@ internal static class EventXml
         Message = message,
     };
 
-    // tt:Message: when it was raised and how it relates to the property it carries.
-    public static XmlElement Message(DateTimeOffset time, string propertyOperation)
+    // tt:Message: when it was raised and, for a property event, how it relates to the property.
+    public static XmlElement Message(DateTimeOffset time, string? propertyOperation)
     {
         var document = new XmlDocument();
         var message = document.CreateElement("tt", "Message", Tt);
         message.SetAttribute("UtcTime", time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture));
-        message.SetAttribute("PropertyOperation", propertyOperation);
+        if (propertyOperation != null) message.SetAttribute("PropertyOperation", propertyOperation);
         return message;
     }
 
@@ -58,15 +58,17 @@ internal static class EventXml
         return root;
     }
 
-    // One property leaf of the tree: a topic and the items its Source and Data carry.
-    public static void Leaf(XmlDocument document, XmlElement parent, string name, (string Name, string Type)[] source, (string Name, string Type)[] data)
+    // One leaf of the tree: a topic and the items its Source and Data carry; a property leaf is
+    // initialized on subscription, a notification one is only raised when it happens.
+    public static void Leaf(XmlDocument document, XmlElement parent, string name, (string Name, string Type)[] source, (string Name, string Type)[] data,
+        bool isProperty = true)
     {
         var leaf = (XmlElement)parent.AppendChild(document.CreateElement(name))!;
         var isTopic = document.CreateAttribute("wstop", "topic", TopicsSchema);
         isTopic.Value = "true";
         leaf.Attributes.Append(isTopic);
         var description = (XmlElement)leaf.AppendChild(document.CreateElement("tt", "MessageDescription", Tt))!;
-        description.SetAttribute("IsProperty", "true");
+        description.SetAttribute("IsProperty", isProperty ? "true" : "false");
         foreach (var (part, items) in new[] { ("Source", source), ("Data", data) })
         {
             var element = description.AppendChild(document.CreateElement("tt", part, Tt))!;
