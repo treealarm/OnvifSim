@@ -4,12 +4,12 @@ using OnvifSim.World;
 
 namespace OnvifSim.GroundTruth;
 
-// What an object is, as the radar reports it. More kinds (aircraft) arrive in M7.
-public enum GroundTruthClass { Person, Vehicle }
+// What an object is, as the radar and the camera report it: a person, a vehicle, a fixed-wing aircraft
+// or a quadcopter. The names match between the radar and the camera.
+public enum GroundTruthClass { Person, Vehicle, Aircraft, Drone }
 
 // Body orientation in degrees: yaw clockwise from world -Z (north), pitch up from the horizon, roll
-// clockwise seen from behind. The same convention and order as Rendering.Orientation.FromAngles. In
-// the MVP only yaw is filled; pitch and roll are zero.
+// clockwise seen from behind. The same convention and order as Rendering.Orientation.FromAngles.
 public readonly record struct Orientation3D(float Yaw, float Pitch, float Roll)
 {
     // The same orientation as the renderer's and a camera's frame.
@@ -29,25 +29,36 @@ public readonly record struct Orientation3D(float Yaw, float Pitch, float Roll)
 }
 
 // Direction of travel in the radar's fixed device frame: yaw 0° is right of the device (east), 90° is
-// ahead (north), in [-180°, 180°]. Aircraft add pitch in M7.
-public readonly record struct GroundTruthDirection(float Yaw)
+// ahead (north), in [-180°, 180°]; aircraft also report pitch (positive climbing). A component is
+// absent when it has nothing to point along: a ground object has only yaw, an aircraft climbing
+// straight up has only pitch, and a resting object has no direction at all.
+public readonly record struct GroundTruthDirection(float? Yaw, float? Pitch)
 {
-    // From a velocity vector, or null when it has no horizontal component to point anywhere. The
-    // heading is degrees clockwise from north (-Z), as RouteMotion computes it.
-    public static GroundTruthDirection? FromVelocity(Vec3 velocity)
+    // From a velocity vector; a ground object reports only yaw, an aircraft both yaw and pitch.
+    public static GroundTruthDirection? FromVelocity(Vec3 velocity, bool airborne = false)
     {
-        if (velocity.X == 0 && velocity.Z == 0) return null;
-        float heading = MathF.Atan2(velocity.X, -velocity.Z) * 180 / MathF.PI;
-        float yaw = 90 - heading;
-        if (yaw > 180) yaw -= 360;
-        else if (yaw < -180) yaw += 360;
-        return new GroundTruthDirection(yaw);
+        float speed = MathF.Sqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z);
+        if (speed <= 0) return null;
+        float horizontal = MathF.Sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z);
+        float? yaw = null;
+        if (horizontal > 1e-5f * speed)
+        {
+            float heading = MathF.Atan2(velocity.X, -velocity.Z) * 180 / MathF.PI;
+            float value = 90 - heading;
+            if (value > 180) value -= 360;
+            else if (value < -180) value += 360;
+            yaw = value;
+        }
+        if (!airborne)
+            return yaw is null ? null : new GroundTruthDirection(yaw, null);
+        float pitch = MathF.Asin(Math.Clamp(velocity.Y / speed, -1f, 1f)) * 180 / MathF.PI;
+        return new GroundTruthDirection(yaw, pitch);
     }
 }
 
 // One object's ground-truth state at a moment. Position is the centre of the base (on the ground for
-// ground objects, absolute for aircraft in M7), Velocity the vector the base moves with, Orientation
-// the body's, and Dimensions width, height and length/depth in metres.
+// ground objects, absolute world metres for aircraft), Velocity the vector the base moves with,
+// Orientation the body's, and Dimensions width, height and length/depth in metres.
 public sealed record GroundTruthObject(
     string Id,
     GroundTruthClass Class,
@@ -60,7 +71,9 @@ public sealed record GroundTruthObject(
     // The length of the velocity vector: horizontal for ground objects, since their Velocity.Y is zero.
     public float Speed => MathF.Sqrt(Velocity.X * Velocity.X + Velocity.Y * Velocity.Y + Velocity.Z * Velocity.Z);
 
+    public bool Airborne => Class is GroundTruthClass.Aircraft or GroundTruthClass.Drone;
+
     // The direction of travel, or null when the object stands still. It comes from Velocity, never from
-    // Orientation: an aircraft flying sideways can have the two differ (M7).
-    public GroundTruthDirection? Direction => GroundTruthDirection.FromVelocity(Velocity);
+    // Orientation: an aircraft flying sideways can have the two differ.
+    public GroundTruthDirection? Direction => GroundTruthDirection.FromVelocity(Velocity, Airborne);
 }

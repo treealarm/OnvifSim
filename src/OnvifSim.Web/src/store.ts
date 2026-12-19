@@ -20,6 +20,8 @@ import {
   normalizeHole,
   normalizeOutline,
   sameId,
+  type Aircraft,
+  type AircraftKind,
   type CameraIo,
   type CameraKind,
   type CameraModel,
@@ -42,10 +44,10 @@ import {
   type WorldSwitchSignal,
 } from './model';
 
-export type Selection = { kind: 'object' | 'camera' | 'radar' | 'road' | 'walker' | 'vehicle' | 'lamp'; id: string };
+export type Selection = { kind: 'object' | 'camera' | 'radar' | 'road' | 'walker' | 'vehicle' | 'aircraft' | 'lamp'; id: string };
 export type Placeable = ObjectType | 'camera.fixed' | 'camera.ptz' | 'lamp';
 export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten';
-export type Drawable = 'road' | 'walker' | 'vehicle' | 'building';
+export type Drawable = 'road' | 'walker' | 'vehicle' | 'building' | 'aircraft' | 'drone';
 // Which tool palette the toolbar shows. Choosing a palette does not change the active tool.
 export type ToolGroup = 'select' | 'add' | 'draw' | 'map' | 'terrain';
 // Drawing a road or a walker's route point by point; extending adds the points to the end of an
@@ -55,6 +57,8 @@ export interface DrawTool {
   what: Drawable;
   points: GroundPoint[];
   extending?: string;
+  // The absolute altitude an aircraft route is drawn at; undefined for ground routes.
+  altitude?: number;
 }
 // Drawing a courtyard into a selected building: points clicked over its roof, in world metres; the
 // object's own metres are what they become when the ring is finished.
@@ -369,6 +373,7 @@ type Part =
   | { kind: 'road'; id: string; value: Road | null }
   | { kind: 'walker'; id: string; value: Walker | null }
   | { kind: 'vehicle'; id: string; value: Vehicle | null }
+  | { kind: 'aircraft'; id: string; value: Aircraft | null }
   // A lamp of the world: an actuator, not a part of a camera.
   | { kind: 'lamp'; id: string; value: Lamp | null }
   // A camera's relays, inputs and the wires from its relays, which are saved together.
@@ -417,6 +422,8 @@ function currentOf(world: World, part: Part): Part {
       return { ...part, value: world.walkers.find((w) => w.id === part.id) ?? null };
     case 'vehicle':
       return { ...part, value: world.vehicles.find((v) => v.id === part.id) ?? null };
+    case 'aircraft':
+      return { ...part, value: world.aircraft.find((a) => a.id === part.id) ?? null };
     case 'lamp':
       return { ...part, value: world.lamps.find((l) => l.id === part.id) ?? null };
     case 'camera-io': {
@@ -463,6 +470,8 @@ function applyPart(world: World, part: Part): World {
       return { ...world, walkers: upsert(world.walkers, part.id, part.value) };
     case 'vehicle':
       return { ...world, vehicles: upsert(world.vehicles, part.id, part.value) };
+    case 'aircraft':
+      return { ...world, aircraft: upsert(world.aircraft, part.id, part.value) };
     case 'lamp':
       return part.value
         ? { ...world, lamps: upsert(world.lamps, part.id, part.value) }
@@ -530,6 +539,8 @@ async function sendPart(part: Part): Promise<unknown> {
       return part.value ? api.putWalker(part.value) : ignoreMissing(api.deleteWalker(part.id));
     case 'vehicle':
       return part.value ? api.putVehicle(part.value) : ignoreMissing(api.deleteVehicle(part.id));
+    case 'aircraft':
+      return part.value ? api.putAircraft(part.value) : ignoreMissing(api.deleteAircraft(part.id));
     case 'lamp':
       return part.value ? api.putLamp(part.value) : ignoreMissing(api.deleteLamp(part.id));
     case 'camera-io':
@@ -640,6 +651,10 @@ export function updateVehicle(vehicle: Vehicle) {
   change({ kind: 'vehicle', id: vehicle.id, value: vehicle });
 }
 
+export function updateAircraft(aircraft: Aircraft) {
+  change({ kind: 'aircraft', id: aircraft.id, value: aircraft });
+}
+
 export function updateLamp(lamp: Lamp) {
   change({ kind: 'lamp', id: lamp.id, value: lamp });
 }
@@ -737,6 +752,18 @@ export async function emptyTrash() {
   receiveWorlds(await api.emptyTrash());
 }
 
+// What a new aircraft of each kind starts with: sensible sizes, pace, paint and altitude.
+export const aircraftPresets: Record<
+  AircraftKind,
+  { speed: number; width: number; height: number; length: number; color: string; altitude: number }
+> = {
+  fixedWing: { speed: 25, width: 11, height: 3, length: 8, color: '#e8ebf0', altitude: 60 },
+  quadcopter: { speed: 8, width: 1.5, height: 0.6, length: 1.8, color: '#464a52', altitude: 30 },
+};
+
+const aircraftKindOf = (what: Drawable): AircraftKind | null =>
+  what === 'aircraft' ? 'fixedWing' : what === 'drone' ? 'quadcopter' : null;
+
 // Sizes a new object starts with: about what the default world has.
 export const defaultScale: Record<ObjectType, Vec3> = {
   'tree.pine': { x: 4.5, y: 13, z: 4.5 },
@@ -815,7 +842,13 @@ export async function createRadar() {
 // ---- Drawing roads and routes ----
 
 export function startDrawing(what: Drawable, extending?: string) {
-  set({ tool: { kind: 'draw', what, points: [], extending }, toolGroup: 'draw' });
+  const kind = aircraftKindOf(what);
+  let altitude: number | undefined;
+  if (kind) {
+    const existing = extending ? useEditor.getState().world?.aircraft.find((a) => a.id === extending) : undefined;
+    altitude = existing?.route.at(-1)?.y ?? aircraftPresets[kind].altitude;
+  }
+  set({ tool: { kind: 'draw', what, points: [], extending, altitude }, toolGroup: 'draw' });
 }
 
 export function addDrawingPoint(point: GroundPoint) {
@@ -837,8 +870,11 @@ export async function finishDrawing() {
   const { tool, world } = useEditor.getState();
   if (tool.kind !== 'draw' || !world) return;
   set({ tool: { kind: 'select' }, toolGroup: 'select' });
-  const { what, points, extending } = tool;
+  const { what, points, extending, altitude } = tool;
   if (points.length === 0) return;
+  const aircraftKind = aircraftKindOf(what);
+  const altitudeOf = altitude ?? (aircraftKind ? aircraftPresets[aircraftKind].altitude : 0);
+  const airRoute = points.map((p) => ({ x: p.x, y: altitudeOf, z: p.z }));
   if (extending) {
     if (what === 'road') {
       const road = world.roads.find((r) => r.id === extending);
@@ -846,6 +882,9 @@ export async function finishDrawing() {
     } else if (what === 'walker') {
       const walker = world.walkers.find((w) => w.id === extending);
       if (walker) updateWalker({ ...walker, route: [...walker.route, ...points] });
+    } else if (aircraftKind) {
+      const aircraft = world.aircraft.find((a) => a.id === extending);
+      if (aircraft) updateAircraft({ ...aircraft, route: [...aircraft.route, ...airRoute] });
     } else {
       const vehicle = world.vehicles.find((v) => v.id === extending);
       if (vehicle) updateVehicle({ ...vehicle, route: [...vehicle.route, ...points] });
@@ -864,6 +903,23 @@ export async function finishDrawing() {
       await api.putWalker({ id, route: points });
       remember({ kind: 'walker', id, value: null }, false);
       select({ kind: 'walker', id });
+    } else if (aircraftKind) {
+      const id = nextId('a', world.aircraft.map((a) => a.id));
+      const preset = aircraftPresets[aircraftKind];
+      await api.putAircraft({
+        id,
+        kind: aircraftKind,
+        route: airRoute,
+        speed: preset.speed,
+        return: 'loop',
+        width: preset.width,
+        height: preset.height,
+        length: preset.length,
+        color: preset.color,
+        detectable: true,
+      });
+      remember({ kind: 'aircraft', id, value: null }, false);
+      select({ kind: 'aircraft', id });
     } else if (what === 'building') {
       // A footprint becomes one prism: the outline is moved to its own centre, and the object stands
       // there — so moving and turning the building later moves the whole shape with it.
@@ -951,6 +1007,13 @@ export function movePoint(selection: Selection, index: number, point: GroundPoin
   } else if (selection.kind === 'vehicle') {
     const vehicle = world.vehicles.find((v) => v.id === selection.id);
     if (vehicle) updateVehicle({ ...vehicle, route: replace(vehicle.route) });
+  } else if (selection.kind === 'aircraft') {
+    const aircraft = world.aircraft.find((a) => a.id === selection.id);
+    if (aircraft)
+      updateAircraft({
+        ...aircraft,
+        route: aircraft.route.map((p, i) => (i === index ? { ...p, x: point.x, z: point.z } : p)),
+      });
   }
 }
 

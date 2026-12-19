@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { Color, Vector3 } from 'three';
 import { viewColorOf, type Environment, type World } from '../model';
 import { useEditor } from '../store';
+import { AircraftView } from './AircraftView';
 import { CameraGizmo } from './CameraGizmo';
 import { DeviceIoView } from './DeviceIoView';
 import { ObjectsView } from './ObjectsView';
@@ -33,6 +34,7 @@ export function Viewport({ world }: { world: World }) {
       <TerrainView terrain={world.terrain} />
       <ObjectsView objects={world.objects} terrain={world.terrain} />
       <RoutesView roads={world.roads} walkers={world.walkers} vehicles={world.vehicles} terrain={world.terrain} />
+      <AircraftView aircraft={world.aircraft} />
       <OsmView terrain={world.terrain} />
       <DeviceIoView world={world} />
       {world.cameras.map((camera, index) => (
@@ -42,7 +44,7 @@ export function Viewport({ world }: { world: World }) {
           head={heads[camera.id]}
           terrain={world.terrain}
           environment={world.environment}
-          vehicles={world.vehicles}
+          world={world}
           viewColor={viewColorOf(camera, index)}
           selected={selection?.kind === 'camera' && selection.id === camera.id}
         />

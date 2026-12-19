@@ -467,7 +467,14 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
         if (truth.Direction is { } expected)
         {
             Assert.NotNull(direction);
-            Assert.InRange(MathF.Abs(AngleDelta(Attr(direction!, "yaw"), expected.Yaw)), 0, 0.01f);
+            if (expected.Yaw is { } yaw)
+                Assert.InRange(MathF.Abs(AngleDelta(Attr(direction!, "yaw"), yaw)), 0, 0.01f);
+            else
+                Assert.Null(direction!.Attribute("yaw"));
+            if (expected.Pitch is { } pitch)
+                Assert.InRange(MathF.Abs(Attr(direction!, "pitch") - pitch), 0, 0.01f);
+            else
+                Assert.Null(direction!.Attribute("pitch"));
         }
         else
         {

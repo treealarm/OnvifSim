@@ -188,6 +188,32 @@ export interface Vehicle {
   detectable: boolean;
 }
 
+export type AircraftKind = 'fixedWing' | 'quadcopter';
+
+export const aircraftKindNames: Record<AircraftKind, string> = {
+  fixedWing: 'Aircraft',
+  quadcopter: 'Drone',
+};
+
+// An aircraft flying a 3D route: X east, Y absolute altitude in metres (not height above the
+// terrain), Z south. Loop flies back to the first point, reverse flies the same route there and back.
+export interface Aircraft {
+  id: string;
+  kind: AircraftKind;
+  route: Vec3[];
+  speed: number;
+  return: RouteReturn;
+  // Body size: width across (wingspan or rotor span), height up, length nose to tail.
+  width: number;
+  height: number;
+  length: number;
+  color: string | null;
+  // Whether cameras' analytics report this aircraft.
+  detectable: boolean;
+  // A quadcopter's body heading, degrees clockwise from north; absent or null follows the route.
+  heading?: number | null;
+}
+
 export type CameraKind = 'fixed' | 'ptz';
 
 export type StreamCodec = 'jpeg' | 'h264';
@@ -312,9 +338,11 @@ export interface CameraModel {
   id: string;
   name: string;
   kind: CameraKind;
-  // A camera bolted to a car: position, heading, pitch and roll are then the mount's offset and
-  // orientation in the car's own frame (X right, Y up, Z backwards), not a place on the ground.
+  // A camera bolted to a car or an aircraft: position, heading, pitch and roll are then the mount's
+  // offset and orientation in the host's own frame (X right, Y up, Z backwards), not a place on the
+  // ground. Exactly one of the two host ids is set.
   mountedOnVehicleId?: string | null;
+  mountedOnAircraftId?: string | null;
   position: Vec3;
   heading: number;
   pitch: number;
@@ -408,6 +436,7 @@ export interface World {
   roads: Road[];
   walkers: Walker[];
   vehicles: Vehicle[];
+  aircraft: Aircraft[];
   cameras: CameraModel[];
   radars: Radar[];
   // Lamps a relay drives: actuators standing in the world, not parts of a camera.
@@ -449,12 +478,16 @@ export interface Head extends PtzPosition {
   moving: boolean;
 }
 
-// The world as JSON carries the heights as base64 of little-endian float32.
-type WireWorld = Omit<World, 'terrain'> & { terrain: Omit<Terrain, 'heights'> & { heights: string } };
+// The world as JSON carries the heights as base64 of little-endian float32; an older world has no
+// aircraft list.
+type WireWorld = Omit<World, 'terrain' | 'aircraft'> & {
+  aircraft?: Aircraft[];
+  terrain: Omit<Terrain, 'heights'> & { heights: string };
+};
 
 export function decodeWorld(json: string): World {
   const wire = JSON.parse(json) as WireWorld;
-  return { ...wire, terrain: decodeTerrain(wire.terrain) };
+  return { ...wire, aircraft: wire.aircraft ?? [], terrain: decodeTerrain(wire.terrain) };
 }
 
 function decodeTerrain(wire: WireWorld['terrain']): Terrain {
@@ -599,6 +632,135 @@ export function walkerPoseAt(walker: Walker, timeMs: number): WalkerPose {
 
 export function vehiclePoseAt(vehicle: Vehicle, timeMs: number): WalkerPose {
   return routePoseAt(vehicle.route, vehicle.speed, vehicle.return, timeMs);
+}
+
+export const fixedWingMaxBank = 45;
+export const quadcopterMaxTilt = 30;
+const horizontalEpsilon = 1e-5;
+
+// Where an aircraft is at a moment, as AircraftMotion.cs works it out: the 3D route flown at a steady
+// pace from the epoch, with the body's yaw, pitch and roll (degrees, the same convention as the
+// server's Orientation.FromAngles). Keep the two in step.
+export interface AircraftPose {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  speed: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  moving: boolean;
+}
+
+export function aircraftPoseAt(aircraft: Aircraft, timeMs: number): AircraftPose {
+  const none: AircraftPose = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, speed: 0, yaw: 0, pitch: 0, roll: 0, moving: false };
+  if (aircraft.route.length === 0) return none;
+  const route = aircraft.route;
+  const path = route.length < 2 ? route : aircraft.return === 'loop' ? [...route, route[0]] : [...route, ...route.slice(0, -1).reverse()];
+  const segments = path.slice(1).map((to, i) => ({
+    from: path[i],
+    to,
+    length: Math.hypot(to.x - path[i].x, to.y - path[i].y, to.z - path[i].z),
+  }));
+  const total = segments.reduce((sum, segment) => sum + segment.length, 0);
+  const first = path[0];
+
+  const yawOf = (dx: number, dz: number) => (Math.atan2(dx, -dz) * 180) / Math.PI;
+  const climbPitchOf = (dx: number, dy: number, dz: number) =>
+    dx === 0 && dy === 0 && dz === 0 ? 0 : (Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI;
+  const normalizeYaw = (degrees: number) => {
+    let value = (degrees + 180) % 360;
+    if (value < 0) value += 360;
+    return value - 180;
+  };
+  const headings = segments.map((segment) => {
+    const dx = segment.to.x - segment.from.x;
+    const dz = segment.to.z - segment.from.z;
+    return Math.hypot(dx, dz) > horizontalEpsilon ? yawOf(dx, dz) : NaN;
+  });
+  const firstKnown = headings.find((heading) => !Number.isNaN(heading));
+  for (let i = 0; i < headings.length; i++)
+    if (Number.isNaN(headings[i])) headings[i] = i > 0 ? headings[i - 1] : firstKnown ?? 0;
+
+  if (total === 0 || aircraft.speed <= 0) {
+    let courseYaw = 0;
+    let climbPitch = 0;
+    if (segments.length > 0) {
+      const segment = segments[0];
+      const dx = segment.to.x - segment.from.x;
+      const dy = segment.to.y - segment.from.y;
+      const dz = segment.to.z - segment.from.z;
+      if (Math.hypot(dx, dz) > horizontalEpsilon) courseYaw = yawOf(dx, dz);
+      climbPitch = climbPitchOf(dx, dy, dz);
+    }
+    return aircraft.kind === 'fixedWing'
+      ? { ...none, x: first.x, y: first.y, z: first.z, yaw: courseYaw, pitch: climbPitch }
+      : { ...none, x: first.x, y: first.y, z: first.z, yaw: aircraft.heading ?? courseYaw };
+  }
+
+  const walked = (timeMs / 1000) * aircraft.speed;
+  let along = walked % total;
+  let index = Math.max(0, segments.length - 1);
+  let t = 0;
+  for (let i = 0; i < segments.length; i++) {
+    if (along > segments[i].length) {
+      along -= segments[i].length;
+      continue;
+    }
+    index = i;
+    t = segments[i].length === 0 ? 0 : along / segments[i].length;
+    break;
+  }
+  const from = segments[index].from;
+  const to = segments[index].to;
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const distance = segments[index].length;
+  const courseYaw = headings[index];
+  const climbPitch = climbPitchOf(dx, dy, dz);
+  let yaw: number;
+  let pitch: number;
+  let roll: number;
+  if (aircraft.kind === 'fixedWing') {
+    yaw = courseYaw;
+    pitch = climbPitch;
+    const nextYaw = headings.length > 0 ? headings[(index + 1) % headings.length] : courseYaw;
+    roll = clamp(normalizeYaw(nextYaw - courseYaw), -fixedWingMaxBank, fixedWingMaxBank);
+  } else {
+    yaw = aircraft.heading ?? courseYaw;
+    const horizontal = Math.hypot(dx, dz);
+    const lean = horizontal > 0 && distance > 0 ? (quadcopterMaxTilt * horizontal) / distance : 0;
+    let forwardShare = 0;
+    let rightShare = 0;
+    if (horizontal > 0) {
+      const yawRad = (yaw * Math.PI) / 180;
+      const fx = Math.sin(yawRad);
+      const fz = -Math.cos(yawRad);
+      const rx = Math.cos(yawRad);
+      const rz = Math.sin(yawRad);
+      forwardShare = (dx * fx + dz * fz) / horizontal;
+      rightShare = (dx * rx + dz * rz) / horizontal;
+    }
+    pitch = clamp(climbPitch - lean * forwardShare, -90, 90);
+    roll = lean * rightShare;
+  }
+  return {
+    x: from.x + dx * t,
+    y: from.y + dy * t,
+    z: from.z + dz * t,
+    vx: distance > 0 ? (dx / distance) * aircraft.speed : 0,
+    vy: distance > 0 ? (dy / distance) * aircraft.speed : 0,
+    vz: distance > 0 ? (dz / distance) * aircraft.speed : 0,
+    speed: aircraft.speed,
+    yaw,
+    pitch,
+    roll,
+    moving: true,
+  };
 }
 
 // ---- Relay outputs, digital inputs and the wires between them ----

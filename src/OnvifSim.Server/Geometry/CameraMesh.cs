@@ -45,11 +45,7 @@ public static class CameraMesh
         var lens = new Mesh();
         Primitives.Frustum(lens, LensRadius, LensRadius, LensLength, 8, Glass);
         body.Append(lens, Matrix4x4.CreateRotationX(-MathF.PI / 2) * Matrix4x4.CreateTranslation(0, 0, LensLength));
-        m.Append(body, new Matrix4x4(
-            look.Right.X, look.Right.Y, look.Right.Z, 0,
-            look.Up.X, look.Up.Y, look.Up.Z, 0,
-            -look.Forward.X, -look.Forward.Y, -look.Forward.Z, 0,
-            eye.X, eye.Y, eye.Z, 1));
+        m.Append(body, look.ToWorldMatrix(eye));
         return m;
     }
 }

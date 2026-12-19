@@ -17,6 +17,8 @@ public sealed class WorldModel
     public List<RoadModel> Roads { get; set; } = [];
     public List<WalkerModel> Walkers { get; set; } = [];
     public List<VehicleModel> Vehicles { get; set; } = [];
+    // Aircraft flying 3D routes: their route Y is absolute altitude in world metres.
+    public List<AircraftModel> Aircraft { get; set; } = [];
     public List<CameraModel> Cameras { get; set; } = [];
     // Virtual ONVIF radars: analytics devices of their own, not cameras and not placed in the world.
     public List<RadarModel> Radars { get; set; } = [];
@@ -210,6 +212,34 @@ public sealed class VehicleModel
     public bool Detectable { get; set; } = true;
 }
 
+public enum AircraftKind { FixedWing, Quadcopter }
+
+// An aircraft flying a 3D route over and over, at a steady pace. Its Y is absolute altitude in world
+// metres, not height above the terrain: the route gives the altitude of every point. One point is a
+// hover (a quadcopter) or an aircraft standing at its first point.
+public sealed class AircraftModel
+{
+    public string Id { get; set; } = "";
+    public AircraftKind Kind { get; set; } = AircraftKind.FixedWing;
+    // Points are X east, Y absolute altitude in metres, Z south. Loop joins the last point to the first
+    // and flies round; Reverse flies the same route there and back.
+    public List<Vec3> Route { get; set; } = [];
+    public float Speed { get; set; } = 20;
+    public RouteReturn Return { get; set; } = RouteReturn.Loop;
+    // Body size: width across (wingspan for a fixed wing, rotor span for a quadcopter), height up,
+    // length nose to tail.
+    public float Width { get; set; } = 11;
+    public float Height { get; set; } = 3;
+    public float Length { get; set; } = 8;
+    public string? Color { get; set; }
+    // Whether cameras' analytics report this aircraft; off, it is only seen in the picture.
+    public bool Detectable { get; set; } = true;
+    // A quadcopter's body heading in degrees clockwise from north, independent of the way it flies
+    // (a drone can fly sideways). Null follows the route. A fixed-wing aircraft always faces its flight.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? Heading { get; set; }
+}
+
 public enum CameraKind { Fixed, Ptz }
 
 public enum StreamCodec { Jpeg, H264 }
@@ -233,10 +263,13 @@ public sealed class CameraModel
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public CameraKind Kind { get; set; }
-    // A camera bolted to a car: Position, Heading, Pitch and Roll are then the mount's offset and
-    // orientation in the vehicle's own frame (X right, Y up, Z backwards), not world coordinates.
+    // A camera bolted to a car or an aircraft: Position, Heading, Pitch and Roll are then the mount's
+    // offset and orientation in the host's own frame (X right, Y up, Z backwards), not world
+    // coordinates. Exactly one of the two host ids is set.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? MountedOnVehicleId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MountedOnAircraftId { get; set; }
     public Vec3 Position { get; set; }
     // Mount orientation: compass heading (deg clockwise from north), pitch (deg, up positive), roll
     // (deg, clockwise as seen from behind). For a PTZ camera these are the orientation at

@@ -1,5 +1,6 @@
-import { heightAt, routePoseAt, type World } from '../model';
+import { aircraftPoseAt, heightAt, routePoseAt, type World } from '../model';
 import type { Selection } from '../store';
+import { hostPoseOf, onHost } from './orientation';
 
 // Where the editor camera should look for a selection: a point in the world, and how far back to
 // stand from it — near enough to see a lamp, far enough to see a house whole.
@@ -13,13 +14,13 @@ export function focusPoint(world: World, selection: Selection): FocusTarget | nu
   if (selection.kind === 'camera') {
     const camera = world.cameras.find((c) => c.id === selection.id);
     if (!camera) return null;
-    // A camera on a car stands where the car is now, as CameraGizmo places it.
-    const vehicle = world.vehicles.find((v) => v.id === camera.mountedOnVehicleId);
-    const drive = vehicle ? routePoseAt(vehicle.route, vehicle.speed, vehicle.return, Date.now()) : null;
-    const turn = drive ? (-drive.heading * Math.PI) / 180 : 0;
-    const x = drive ? drive.x + camera.position.x * Math.cos(turn) + camera.position.z * Math.sin(turn) : camera.position.x;
-    const z = drive ? drive.z - camera.position.x * Math.sin(turn) + camera.position.z * Math.cos(turn) : camera.position.z;
-    return { point: [x, ground(drive ? drive.x : x, drive ? drive.z : z) + camera.position.y, z], distance: 25 };
+    // A camera on a car or an aircraft stands where its host is now, as CameraGizmo places it.
+    const host = hostPoseOf(camera, world, Date.now());
+    if (host) {
+      const eye = onHost(host, camera.position);
+      return { point: [eye.x, eye.y, eye.z], distance: 25 };
+    }
+    return { point: [camera.position.x, ground(camera.position.x, camera.position.z) + camera.position.y, camera.position.z], distance: 25 };
   }
   if (selection.kind === 'object') {
     const obj = world.objects.find((o) => o.id === selection.id);
@@ -49,6 +50,13 @@ export function focusPoint(world: World, selection: Selection): FocusTarget | nu
     if (!car) return null;
     const pose = routePoseAt(car.route, car.speed, car.return, Date.now());
     return { point: [pose.x, ground(pose.x, pose.z) + car.height / 2, pose.z], distance: 20 };
+  }
+  if (selection.kind === 'aircraft') {
+    const aircraft = world.aircraft.find((a) => a.id === selection.id);
+    if (!aircraft) return null;
+    const pose = aircraftPoseAt(aircraft, Date.now());
+    const size = Math.max(aircraft.width, aircraft.height, aircraft.length);
+    return { point: [pose.x, pose.y + aircraft.height / 2, pose.z], distance: size * 2 + 20 };
   }
   // A radar has no place or marker in the world to fly to.
   if (selection.kind === 'radar') return null;

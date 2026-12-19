@@ -15,8 +15,9 @@ public sealed class CameraDeviceHandlers(OnvifRequestContext context)
     private CameraModel Camera => context.Camera;
 
     // Where the camera is on the Earth. The world has one geo anchor (Geo), so the answer is its pose
-    // through that frame; the camera on a vehicle follows the vehicle, and its location changes with
-    // the clock. Fixed cameras can be moved by SetGeoLocation; a vehicle-mounted one cannot.
+    // through that frame; a camera on a vehicle or an aircraft follows its host, and its location and
+    // orientation change with the clock. Fixed cameras can be moved by SetGeoLocation; a mounted one
+    // cannot.
     public GetGeoLocationResponse GetGeoLocation(GetGeoLocationRequest request)
     {
         var world = context.Store.Current;
@@ -30,7 +31,7 @@ public sealed class CameraDeviceHandlers(OnvifRequestContext context)
                 {
                     Entity = "Device",
                     Token = Camera.Id,
-                    Fixed = string.IsNullOrEmpty(Camera.MountedOnVehicleId),
+                    Fixed = !DeviceIo.IsMounted(Camera),
                     FixedSpecified = true,
                     GeoLocation = new GeoLocation
                     {
@@ -63,8 +64,8 @@ public sealed class CameraDeviceHandlers(OnvifRequestContext context)
             throw OnvifFault.InvalidArgValue("SetGeoLocation needs both a latitude and a longitude.");
         if (geo.lat is < -90 or > 90 || geo.lon is < -180 or > 180)
             throw OnvifFault.InvalidArgValue($"Latitude {geo.lat} / longitude {geo.lon} is outside the Earth.");
-        if (!string.IsNullOrEmpty(Camera.MountedOnVehicleId))
-            throw OnvifFault.ActionNotSupported("SetGeoLocation on a camera mounted on a vehicle");
+        if (DeviceIo.IsMounted(Camera))
+            throw OnvifFault.ActionNotSupported("SetGeoLocation on a camera mounted on a vehicle or an aircraft");
 
         var world = context.Store.Current;
         var currentEye = CameraPose.From(Camera, world, DateTimeOffset.UtcNow, Camera.Ptz?.Position ?? default).Position.Y;

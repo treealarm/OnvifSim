@@ -46,14 +46,24 @@ public static partial class WorldValidation
         RequireUnique(world.Roads.Select(r => r.Id), "Road id");
         foreach (var walker in world.Walkers) CheckWalker(walker);
         foreach (var vehicle in world.Vehicles) CheckVehicle(vehicle);
-        // The world id becomes the object's UUID, so walkers and vehicles share one namespace.
-        RequireUnique(world.Walkers.Select(w => w.Id).Concat(world.Vehicles.Select(v => v.Id)), "Tracked entity id");
+        foreach (var aircraft in world.Aircraft) CheckAircraft(aircraft);
+        // The world id becomes the object's UUID, so walkers, vehicles and aircraft share one namespace.
+        RequireUnique(
+            world.Walkers.Select(w => w.Id).Concat(world.Vehicles.Select(v => v.Id)).Concat(world.Aircraft.Select(a => a.Id)),
+            "Tracked entity id");
         foreach (var camera in world.Cameras)
         {
             CheckCamera(camera);
-            if (!string.IsNullOrEmpty(camera.MountedOnVehicleId))
+            bool onVehicle = !string.IsNullOrEmpty(camera.MountedOnVehicleId);
+            bool onAircraft = !string.IsNullOrEmpty(camera.MountedOnAircraftId);
+            Require(!(onVehicle && onAircraft),
+                $"Camera {camera.Id}: it cannot be mounted on a vehicle and an aircraft at once.");
+            if (onVehicle)
                 Require(world.Vehicles.Any(v => string.Equals(v.Id, camera.MountedOnVehicleId, StringComparison.OrdinalIgnoreCase)),
                     $"Camera {camera.Id}: no vehicle with id '{camera.MountedOnVehicleId}'.");
+            if (onAircraft)
+                Require(world.Aircraft.Any(a => string.Equals(a.Id, camera.MountedOnAircraftId, StringComparison.OrdinalIgnoreCase)),
+                    $"Camera {camera.Id}: no aircraft with id '{camera.MountedOnAircraftId}'.");
         }
         foreach (var radar in world.Radars) CheckRadar(radar);
         // Cameras and radars are ONVIF devices of one world: their ids address both devices and
@@ -230,6 +240,19 @@ public static partial class WorldValidation
         Require(vehicle.Height is >= 0.5f and <= 5, $"Vehicle {vehicle.Id}: height {vehicle.Height} m is outside 0.5..5.");
         Require(vehicle.Length is >= 1 and <= 15, $"Vehicle {vehicle.Id}: length {vehicle.Length} m is outside 1..15.");
         CheckPlate($"Vehicle {vehicle.Id}", vehicle.Plate);
+    }
+
+    private static void CheckAircraft(AircraftModel aircraft)
+    {
+        Require(aircraft.Id.Length > 0, "An aircraft has no id.");
+        Require(aircraft.Route.Count >= 1, $"Aircraft {aircraft.Id} needs at least one point to fly to.");
+        Require(aircraft.Route.All(IsFinite), $"Aircraft {aircraft.Id}: route points must be finite.");
+        Require(aircraft.Speed is >= 0 and <= 400, $"Aircraft {aircraft.Id}: speed {aircraft.Speed} m/s is outside 0..400.");
+        Require(aircraft.Width is >= 0.1f and <= 100, $"Aircraft {aircraft.Id}: width {aircraft.Width} m is outside 0.1..100.");
+        Require(aircraft.Height is >= 0.1f and <= 50, $"Aircraft {aircraft.Id}: height {aircraft.Height} m is outside 0.1..50.");
+        Require(aircraft.Length is >= 0.1f and <= 100, $"Aircraft {aircraft.Id}: length {aircraft.Length} m is outside 0.1..100.");
+        if (aircraft.Heading is { } heading)
+            Require(float.IsFinite(heading), $"Aircraft {aircraft.Id}: heading must be finite.");
     }
 
     // A licence plate is Latin letters, digits, spaces and hyphens, at most eight characters.

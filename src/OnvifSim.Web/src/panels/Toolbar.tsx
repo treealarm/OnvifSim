@@ -53,6 +53,8 @@ const drawables: { what: Drawable; label: string }[] = [
   { what: 'road', label: 'Road' },
   { what: 'walker', label: 'Person' },
   { what: 'vehicle', label: 'Car route' },
+  { what: 'aircraft', label: 'Aircraft' },
+  { what: 'drone', label: 'Drone' },
   // A footprint clicked point by point, built as one prism: any building shape, a lot, a pond.
   { what: 'building', label: 'Building' },
 ];

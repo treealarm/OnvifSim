@@ -19,7 +19,7 @@ public sealed class ObjectTracker
         var objects = new List<TrackedObject>(sightings.Count);
         foreach (var sighting in sightings)
         {
-            string key = $"{(sighting.Kind == DetectionKind.Person ? "person" : "vehicle")}:{sighting.ObjectId}";
+            string key = $"{sighting.Kind}:{sighting.ObjectId}";
             if (!_ids.TryGetValue(key, out int id)) id = _nextId++;
             ids[key] = id;
             objects.Add(new TrackedObject(id, sighting.ObjectId, sighting.Kind, sighting.Box, sighting.Pose));

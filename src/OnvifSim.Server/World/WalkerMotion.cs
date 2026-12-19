@@ -16,51 +16,30 @@ public static class RouteMotion
 {
     public static RoutePose PoseAt(IReadOnlyList<GroundPoint> route, float speed, RouteReturn returnMode, DateTimeOffset time)
     {
-        var path = PathOf(route, returnMode);
-        double length = 0;
-        for (int i = 1; i < path.Count; i++) length += Distance(path[i - 1], path[i]);
+        var path = new RoutePath([.. route.Select(p => new Vec3(p.X, 0, p.Z))], returnMode);
+        double length = path.Length;
         if (length == 0 || speed <= 0) return Standing(route);
 
         double walked = time.ToUnixTimeMilliseconds() / 1000.0 * speed;
         double along = walked % length;
-        for (int i = 1; i < path.Count; i++)
-        {
-            var (from, to) = (path[i - 1], path[i]);
-            double segment = Distance(from, to);
-            if (along > segment)
-            {
-                along -= segment;
-                continue;
-            }
-            float t = segment == 0 ? 0 : (float)(along / segment);
-            return new RoutePose(from.X + (to.X - from.X) * t, from.Z + (to.Z - from.Z) * t, HeadingOf(from, to), walked, Moving: true);
-        }
-        return Standing(route);
-    }
-
-    // The points in travel order for one full round: back to the start for a loop, or the same way back
-    // for a route that turns round at the end.
-    private static List<GroundPoint> PathOf(IReadOnlyList<GroundPoint> route, RouteReturn returnMode)
-    {
-        if (route.Count < 2) return [.. route];
-        return returnMode == RouteReturn.Loop
-            ? [.. route, route[0]]
-            : [.. route, .. Enumerable.Reverse(route).Skip(1)];
+        var (index, t) = path.Locate(along);
+        var from = path.Points[index];
+        var to = path.Points[index + 1];
+        return new RoutePose(from.X + (to.X - from.X) * t, from.Z + (to.Z - from.Z) * t,
+            HeadingOf(from.X, from.Z, to.X, to.Z), walked, Moving: true);
     }
 
     // At the first point, facing the second if there is one.
     private static RoutePose Standing(IReadOnlyList<GroundPoint> route)
     {
         if (route.Count == 0) return default;
-        float heading = route.Count > 1 ? HeadingOf(route[0], route[1]) : 0;
+        float heading = route.Count > 1 ? HeadingOf(route[0].X, route[0].Z, route[1].X, route[1].Z) : 0;
         return new RoutePose(route[0].X, route[0].Z, heading, 0, Moving: false);
     }
 
-    private static double Distance(GroundPoint a, GroundPoint b) => Math.Sqrt((b.X - a.X) * (double)(b.X - a.X) + (b.Z - a.Z) * (double)(b.Z - a.Z));
-
     // North is -Z, east +X.
-    private static float HeadingOf(GroundPoint from, GroundPoint to) =>
-        MathF.Atan2(to.X - from.X, -(to.Z - from.Z)) * 180 / MathF.PI;
+    private static float HeadingOf(float fromX, float fromZ, float toX, float toZ) =>
+        MathF.Atan2(toX - fromX, -(toZ - fromZ)) * 180 / MathF.PI;
 }
 
 // A walker's place at a moment: the route walked at a steady pace, plus which part of a stride they are

@@ -28,12 +28,14 @@ public static class CameraMarkers
             var head = ptz ? headOf(camera) : default;
             var pose = CameraPose.From(camera, world, at, head);
             var color = CameraMesh.ColorOf(camera);
-            var baseHeading = BaseHeading(camera, world, at);
+            var host = CameraPose.HostOf(camera, world, at);
             if (scene.ShowCameras)
             {
-                var look = ptz ? CameraPose.HeadOrientation(camera, head.Pan, head.Tilt, baseHeading) : CameraPose.Mount(camera, baseHeading);
-                // A camera on a car hangs on the car, not on a mast from the ground.
-                var ground = string.IsNullOrEmpty(camera.MountedOnVehicleId) ? scene.Terrain.HeightAt(pose.Position.X, pose.Position.Z) : pose.Position.Y;
+                var look = host is { } h
+                    ? ptz ? CameraPose.HeadOn(camera, head.Pan, head.Tilt, h.Orientation) : CameraPose.MountOn(camera, h.Orientation)
+                    : ptz ? CameraPose.HeadOrientation(camera, head.Pan, head.Tilt) : CameraPose.Mount(camera);
+                // A camera on a car or an aircraft hangs on its host, not on a mast from the ground.
+                var ground = host is null ? scene.Terrain.HeightAt(pose.Position.X, pose.Position.Z) : pose.Position.Y;
                 var mesh = CameraMesh.Build(color, pose.Position, ground, look);
                 var (center, radius) = mesh.BoundingSphere();
                 chunks.Add(scene.Light(new SceneChunk { Name = camera.Id, Mesh = mesh, Center = center, Radius = radius }));
@@ -45,13 +47,6 @@ public static class CameraMarkers
             }
         }
         return chunks;
-    }
-
-    private static float BaseHeading(CameraModel camera, WorldModel world, DateTimeOffset at)
-    {
-        if (string.IsNullOrEmpty(camera.MountedOnVehicleId)) return 0;
-        var vehicle = world.Vehicles.FirstOrDefault(v => string.Equals(v.Id, camera.MountedOnVehicleId, StringComparison.OrdinalIgnoreCase));
-        return vehicle == null ? 0 : VehicleMotion.PoseAt(vehicle, at).Heading;
     }
 
     // A wire frame, cheap to draw: the four edges from the eye, the rim of the picture where it ends,

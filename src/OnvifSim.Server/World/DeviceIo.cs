@@ -69,8 +69,9 @@ public static class DeviceIo
         return closed != lamp.NormallyClosed;
     }
 
-    // True when the camera's devices move with the world rather than standing still.
-    public static bool IsMounted(CameraModel camera) => !string.IsNullOrEmpty(camera.MountedOnVehicleId);
+    // True when the camera stands on the ground rather than on a moving host (a vehicle or aircraft).
+    public static bool IsMounted(CameraModel camera) =>
+        !string.IsNullOrEmpty(camera.MountedOnVehicleId) || !string.IsNullOrEmpty(camera.MountedOnAircraftId);
 
     public static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 }

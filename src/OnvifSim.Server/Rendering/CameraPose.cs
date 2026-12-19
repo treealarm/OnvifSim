@@ -3,6 +3,11 @@ using OnvifSim.World;
 
 namespace OnvifSim.Rendering;
 
+// The body a camera is mounted on: where its base centre is and how its frame (X right, Y up, Z
+// backwards) is turned in the world. For a vehicle that is its heading on the terrain; for an aircraft
+// it is its full orientation (yaw, pitch, roll) at its absolute altitude.
+public readonly record struct HostPose(Vector3 Position, Orientation Orientation);
+
 // Where a camera is and where it looks: its eye, the unit vectors of its picture (forward into the
 // scene, right and up along the picture's edges) and its horizontal field of view. Heading, Pitch and
 // Roll describe the same orientation as angles, for reports: heading is degrees clockwise from north
@@ -19,28 +24,44 @@ public readonly record struct CameraPose(Vector3 Position, Vector3 Forward, Vect
     // Pose of a camera from its configuration; a PTZ camera adds its stored pan/tilt/zoom to the mount.
     public static CameraPose From(CameraModel cam, Terrain terrain) => From(cam, terrain, cam.Ptz?.Position ?? default);
 
-    // Pose of a camera at a moment, following the car it is mounted on. A camera with no mount is the
-    // same as the world-standing overload; a camera whose car is missing falls back to its own
-    // Position rather than losing its picture.
+    // Where the camera's host (a vehicle or an aircraft) is and how it is turned at a moment; null for
+    // a camera standing on the ground or one whose host is missing.
+    public static HostPose? HostOf(CameraModel cam, WorldModel world, DateTimeOffset at)
+    {
+        if (!string.IsNullOrEmpty(cam.MountedOnVehicleId))
+        {
+            var vehicle = world.Vehicles.FirstOrDefault(v => string.Equals(v.Id, cam.MountedOnVehicleId, StringComparison.OrdinalIgnoreCase));
+            if (vehicle == null) return null;
+            var drive = VehicleMotion.PoseAt(vehicle, at);
+            var terrain = new Terrain(world.Terrain);
+            return new HostPose(
+                new Vector3(drive.X, terrain.HeightAt(drive.X, drive.Z), drive.Z),
+                Orientation.FromAngles(drive.Heading, 0, 0));
+        }
+        if (!string.IsNullOrEmpty(cam.MountedOnAircraftId))
+        {
+            var aircraft = world.Aircraft.FirstOrDefault(a => string.Equals(a.Id, cam.MountedOnAircraftId, StringComparison.OrdinalIgnoreCase));
+            if (aircraft == null) return null;
+            var flight = AircraftMotion.PoseAt(aircraft, at);
+            return new HostPose(
+                new Vector3(flight.Position.X, flight.Position.Y, flight.Position.Z),
+                flight.Orientation);
+        }
+        return null;
+    }
+
+    // Pose of a camera at a moment, following the vehicle or aircraft it is mounted on: its offset and
+    // mount orientation are in the host's own frame (X right, Y up, Z backwards). A camera with no
+    // mount is the same as the world-standing overload; a camera whose host is missing falls back to
+    // its own Position rather than losing its picture.
     public static CameraPose From(CameraModel cam, WorldModel world, DateTimeOffset at, PtzPosition ptz)
     {
         var terrain = new Terrain(world.Terrain);
-        if (string.IsNullOrEmpty(cam.MountedOnVehicleId))
-            return From(cam, terrain, ptz);
-        var vehicle = world.Vehicles.FirstOrDefault(v => string.Equals(v.Id, cam.MountedOnVehicleId, StringComparison.OrdinalIgnoreCase));
-        if (vehicle == null)
+        if (HostOf(cam, world, at) is not { } host)
             return From(cam, terrain, ptz);
 
-        var drive = VehicleMotion.PoseAt(vehicle, at);
-        // The car's local frame: +X right, +Y up, +Z backwards; its mesh is turned by -heading.
-        var h = -drive.Heading * MathF.PI / 180;
-        var c = MathF.Cos(h);
-        var s = MathF.Sin(h);
-        var position = new Vector3(
-            drive.X + cam.Position.X * c + cam.Position.Z * s,
-            terrain.HeightAt(drive.X, drive.Z) + cam.Position.Y,
-            drive.Z - cam.Position.X * s + cam.Position.Z * c);
-        var mount = Mount(cam, drive.Heading);
+        var position = host.Position + host.Orientation.ToWorld(new Vector3(cam.Position.X, cam.Position.Y, cam.Position.Z));
+        var mount = MountOn(cam, host.Orientation);
         var orientation = cam.Kind == CameraKind.Ptz && cam.Ptz != null
             ? mount.Compose(Orientation.FromAngles(ptz.Pan, ptz.Tilt, 0))
             : mount;
@@ -65,9 +86,18 @@ public readonly record struct CameraPose(Vector3 Position, Vector3 Forward, Vect
     public static Orientation Mount(CameraModel cam, float baseHeading = 0) =>
         Orientation.FromAngles(cam.Heading + baseHeading, cam.Pitch, cam.Roll);
 
+    // The mount orientation in the frame of a host (a vehicle or flight orientation): a rigid body
+    // turned by the host's full orientation, not only its heading.
+    public static Orientation MountOn(CameraModel cam, Orientation hostOrientation) =>
+        hostOrientation.Compose(Orientation.FromAngles(cam.Heading, cam.Pitch, cam.Roll));
+
     // Where a PTZ head at pan/tilt (degrees, relative to the mount) points, before the picture's Rotate.
     public static Orientation HeadOrientation(CameraModel cam, float pan, float tilt, float baseHeading = 0) =>
         Mount(cam, baseHeading).Compose(Orientation.FromAngles(pan, tilt, 0));
+
+    // The same for a camera mounted on a host with a full orientation.
+    public static Orientation HeadOn(CameraModel cam, float pan, float tilt, Orientation hostOrientation) =>
+        MountOn(cam, hostOrientation).Compose(Orientation.FromAngles(pan, tilt, 0));
 
     // The pan and tilt (degrees, relative to the mount) at which a PTZ head looks along a world direction:
     // the inverse of HeadOrientation. Pan is -180..180; looking straight along the mount's up axis, any
@@ -75,6 +105,18 @@ public readonly record struct CameraPose(Vector3 Position, Vector3 Forward, Vect
     public static (float Pan, float Tilt) PanTiltTowards(CameraModel cam, Vector3 direction)
     {
         var local = Mount(cam).ToLocal(Vector3.Normalize(direction));
+        return AnglesOf(local);
+    }
+
+    // The same for a camera mounted on a host with a full orientation.
+    public static (float Pan, float Tilt) PanTiltTowards(CameraModel cam, Vector3 direction, Orientation hostOrientation)
+    {
+        var local = MountOn(cam, hostOrientation).ToLocal(Vector3.Normalize(direction));
+        return AnglesOf(local);
+    }
+
+    private static (float Pan, float Tilt) AnglesOf(Vector3 local)
+    {
         float tilt = MathF.Asin(Math.Clamp(local.Y, -1, 1)) * 180 / MathF.PI;
         float pan = MathF.Abs(local.Y) > 0.999999f ? 0 : MathF.Atan2(local.X, -local.Z) * 180 / MathF.PI;
         return (pan, tilt);
@@ -166,4 +208,12 @@ public readonly record struct Orientation(Vector3 Forward, Vector3 Right, Vector
     // A frame given relative to this one (its vectors in ToLocal's terms) in world space.
     public Orientation Compose(Orientation relative) =>
         new(ToWorld(relative.Forward), ToWorld(relative.Right), ToWorld(relative.Up));
+
+    // The rigid transform from a body's local frame (X right, Y up, Z backwards, as a mesh built
+    // facing -Z) to world space at origin.
+    public Matrix4x4 ToWorldMatrix(Vector3 origin) => new(
+        Right.X, Right.Y, Right.Z, 0,
+        Up.X, Up.Y, Up.Z, 0,
+        -Forward.X, -Forward.Y, -Forward.Z, 0,
+        origin.X, origin.Y, origin.Z, 1);
 }

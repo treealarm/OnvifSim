@@ -6,7 +6,7 @@ import { useEditor } from '../store';
 // the box in ONVIF's normalized frame coordinates (x -1..1 left to right, y -1..1 bottom to top).
 interface SeenObject {
   id: number;
-  kind: 'person' | 'vehicle';
+  kind: 'person' | 'vehicle' | 'aircraft' | 'drone';
   objectId: string;
   left: number;
   top: number;

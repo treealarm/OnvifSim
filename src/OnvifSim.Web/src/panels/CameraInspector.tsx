@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import {
+  aircraftKindNames,
   effectiveStreams,
   kindColor,
   streamH264,
@@ -37,7 +38,13 @@ export function CameraInspector({ camera }: { camera: CameraModel }) {
   const head = useEditor((s) => s.heads[camera.id]);
   const status = useEditor((s) => s.status);
   const vehicles = useEditor((s) => s.world?.vehicles ?? []);
-  const mounted = !!camera.mountedOnVehicleId;
+  const aircraftList = useEditor((s) => s.world?.aircraft ?? []);
+  const mounted = Boolean(camera.mountedOnVehicleId || camera.mountedOnAircraftId);
+  const hostValue = camera.mountedOnVehicleId
+    ? `vehicle:${camera.mountedOnVehicleId}`
+    : camera.mountedOnAircraftId
+      ? `aircraft:${camera.mountedOnAircraftId}`
+      : '';
   const change = (patch: Partial<CameraModel>) => updateCamera({ ...camera, ...patch });
   const changePosition = (patch: Partial<Vec3>) => change({ position: { ...camera.position, ...patch } });
   const changeMetadata = (patch: Partial<CameraModel['metadata']>) => change({ metadata: { ...camera.metadata, ...patch } });
@@ -72,17 +79,29 @@ export function CameraInspector({ camera }: { camera: CameraModel }) {
         />
       </Section>
 
-      <Section title={mounted ? 'Mount on the vehicle' : camera.kind === 'ptz' ? 'Mount' : 'Placement'}>
+      <Section title={mounted ? 'Mount on the host' : camera.kind === 'ptz' ? 'Mount' : 'Placement'}>
         <SelectField
           label="Mounted on"
-          value={camera.mountedOnVehicleId ?? ''}
-          options={[{ value: '', label: 'Standing on the ground' }, ...vehicles.map((v) => ({ value: v.id, label: v.id }))]}
-          onChange={(id) => change({ mountedOnVehicleId: id === '' ? null : id })}
+          value={hostValue}
+          options={[
+            { value: '', label: 'Standing on the ground' },
+            ...vehicles.map((v) => ({ value: `vehicle:${v.id}`, label: `Car ${v.id}` })),
+            ...aircraftList.map((a) => ({ value: `aircraft:${a.id}`, label: `${aircraftKindNames[a.kind]} ${a.id}` })),
+          ]}
+          onChange={(value) => {
+            const separator = value.indexOf(':');
+            const kind = separator < 0 ? '' : value.slice(0, separator);
+            const id = separator < 0 ? '' : value.slice(separator + 1);
+            change({
+              mountedOnVehicleId: kind === 'vehicle' ? id : null,
+              mountedOnAircraftId: kind === 'aircraft' ? id : null,
+            });
+          }}
         />
-        <p className="muted">On a car, the camera rides it: its place and picture move along the route.</p>
+        <p className="muted">On a car or an aircraft, the camera rides it: its place and picture move along the route.</p>
         <NumberField label={mounted ? 'X (right)' : 'X (east)'} value={camera.position.x} step={0.5} onChange={(x) => changePosition({ x })} />
         <NumberField label={mounted ? 'Z (back)' : 'Z (south)'} value={camera.position.z} step={0.5} onChange={(z) => changePosition({ z })} />
-        <NumberField label={mounted ? 'Above the car' : 'Above ground'} value={camera.position.y} min={0} step={0.5} onChange={(y) => changePosition({ y })} />
+        <NumberField label={mounted ? 'Above the host' : 'Above ground'} value={camera.position.y} min={0} step={0.5} onChange={(y) => changePosition({ y })} />
         <NumberField label="Heading" value={camera.heading} min={0} max={360} slider onChange={(heading) => change({ heading })} />
         <NumberField label="Pitch" value={camera.pitch} min={-90} max={90} slider onChange={(pitch) => change({ pitch })} />
         <NumberField label="Roll" value={camera.roll} min={-180} max={180} slider onChange={(roll) => change({ roll })} />

@@ -9,9 +9,9 @@ namespace OnvifSim.Streaming;
 // Renders one camera's frames and remembers the last one. Rendering is deterministic, so while the scene,
 // the camera pose, the image adjustments and the size stay the same, the previous frame is exactly what a
 // new render would produce: a camera nobody moves costs a comparison per frame instead of a render (and,
-// for JPEG, an encode). Walkers and moving cars are the exception: they move, so a camera that sees any
-// draws every frame anew; so are other cameras' PTZ heads while they turn, when the picture shows
-// cameras. The JPEG
+// for JPEG, an encode). Walkers, moving cars and aircraft are the exception: they move, so a camera that
+// sees any draws every frame anew; so are other cameras' PTZ heads while they turn, when the picture
+// shows cameras. The JPEG
 // stream and the snapshots of a camera share one instance; its H.264 stream has one of its own, as its
 // size is set separately. heads says where every PTZ head is now; without it, heads are where the world
 // stores them.
@@ -77,22 +77,25 @@ public sealed class CachingFrameRenderer(TimeProvider time, Func<CameraModel, Pt
         var pose = CameraPose.From(camera, snapshot.World, now, ptz);
         var frustum = new ViewFrustum(pose, (float)width / height, scene.FogEnd);
         var walkers = WalkersInView(snapshot.World.Walkers, scene, frustum, now);
-        // Its own car is where the camera is: drawing it would fill the picture with a wall of paint.
+        // Its own car or aircraft is where the camera is: drawing it would fill the picture with a wall of paint.
         var vehicles = VehiclesInView(snapshot.World.Vehicles, scene, frustum, now, camera.MountedOnVehicleId);
+        var aircraft = AircraftInView(snapshot.World.Aircraft, frustum, now, camera.MountedOnAircraftId);
         bool headsMoving = CameraMarkers.Any(scene) && snapshot.World.Cameras.Any(c =>
             c.Kind == CameraKind.Ptz && c.Ptz != null && !string.Equals(c.Id, camera.Id, StringComparison.OrdinalIgnoreCase) && IsMoving(HeadOf(c)));
         var key = new FrameKey(scene, pose, imaging.Brightness, imaging.Contrast, imaging.ColorSaturation, camera.AngleGrid, width, height,
-            walkers.Count == 0 && vehicles.Count == 0 ? 0 : now.ToUnixTimeMilliseconds(),
+            walkers.Count == 0 && vehicles.Count == 0 && aircraft.Count == 0 ? 0 : now.ToUnixTimeMilliseconds(),
             headsMoving ? now.ToUnixTimeMilliseconds() : 0);
         if (key == _frameKey) return key;
         if (_frame == null || _frame.Width != width || _frame.Height != height)
             _frame = new Frame(width, height);
         var moving = walkers.Select(w => scene.Light(SceneBuilder.WalkerChunk(w.Walker, w.Pose, scene.Terrain))).ToList();
         moving.AddRange(vehicles.Select(v => scene.Light(SceneBuilder.VehicleChunk(v.Vehicle, v.Pose, scene.Terrain))));
+        moving.AddRange(aircraft.Select(a => scene.Light(SceneBuilder.AircraftChunk(a.Aircraft, a.Pose))));
         moving.AddRange(CameraMarkers.Build(scene, snapshot.World, camera.Id, c => HeadOf(c).Position, now));
         _rasterizer.Render(scene, moving, key.Pose, _frame);
         ImageAdjustments.Apply(_frame, imaging);
-        if (camera.AngleGrid) AngleGrid.Draw(_frame, camera, key.Pose, ptz);
+        if (camera.AngleGrid)
+            AngleGrid.Draw(_frame, camera, key.Pose, ptz, CameraPose.HostOf(camera, snapshot.World, now)?.Orientation);
         _frameKey = key;
         RenderCount++;
         return key;
@@ -131,6 +134,24 @@ public sealed class CachingFrameRenderer(TimeProvider time, Func<CameraModel, Pt
             var centre = new Vector3(pose.X, scene.Terrain.HeightAt(pose.X, pose.Z) + vehicle.Height / 2, pose.Z);
             float reach = MathF.Sqrt(vehicle.Width * vehicle.Width + vehicle.Length * vehicle.Length) / 2;
             if (frustum.Sees(centre, reach)) inView.Add((vehicle, pose));
+        }
+        return inView;
+    }
+
+    // The moving aircraft the camera can see now: their position is absolute, so their reach is the
+    // ball around the whole body, dimensions included.
+    private static List<(AircraftModel Aircraft, AircraftPose Pose)> AircraftInView(
+        List<AircraftModel> aircraft, ViewFrustum frustum, DateTimeOffset now, string? hostAircraftId)
+    {
+        var inView = new List<(AircraftModel, AircraftPose)>();
+        foreach (var craft in aircraft)
+        {
+            if (!string.IsNullOrEmpty(hostAircraftId) && string.Equals(craft.Id, hostAircraftId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var pose = AircraftMotion.PoseAt(craft, now);
+            var centre = new Vector3(pose.Position.X, pose.Position.Y + craft.Height / 2, pose.Position.Z);
+            float reach = MathF.Sqrt(craft.Width * craft.Width + craft.Height * craft.Height + craft.Length * craft.Length) / 2;
+            if (frustum.Sees(centre, reach)) inView.Add((craft, pose));
         }
         return inView;
     }

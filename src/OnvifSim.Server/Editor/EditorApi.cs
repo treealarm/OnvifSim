@@ -55,6 +55,10 @@ public static class EditorApi
         app.MapPost("/api/meshes", (List<WorldObject> objects) =>
             objects.DistinctBy(o => o.Id).ToDictionary(o => o.Id, o => MeshData.From(SceneBuilder.ObjectMesh(o))));
 
+        // Aircraft meshes for the editor: built from the aircraft's own settings, keyed by the ids sent.
+        app.MapPost("/api/aircraft/meshes", (List<AircraftModel> aircraft) =>
+            aircraft.DistinctBy(a => a.Id).ToDictionary(a => a.Id, a => MeshData.From(AircraftMesh.Build(a))));
+
         // The response enumerates the events with the request's own cancellation; shutdown ends them too.
         app.MapGet("/api/events", (WorldStore store, PtzSimulator ptz, OnvifHost onvif, RtspServer rtsp, RtspEndpoints rtspEndpoints,
                 FeedManager feeds, RecordingLog recordings, IHostApplicationLifetime lifetime) =>
@@ -211,6 +215,15 @@ public static class EditorApi
 
         app.MapDelete("/api/vehicles/{id}", (string id, WorldStore store, SimOptions options) =>
             Remove(store, options, world => world.Vehicles, v => v.Id == id));
+
+        app.MapPut("/api/aircraft/{id}", (string id, AircraftModel aircraft, WorldStore store, SimOptions options) =>
+        {
+            aircraft.Id = id;
+            return Change(store, options, world => Upsert(world.Aircraft, aircraft, a => a.Id == id));
+        });
+
+        app.MapDelete("/api/aircraft/{id}", (string id, WorldStore store, SimOptions options) =>
+            Remove(store, options, world => world.Aircraft, a => a.Id == id));
 
         app.MapPut("/api/cameras/{id}", (string id, CameraModel camera, WorldStore store, SimOptions options) =>
         {
@@ -379,7 +392,15 @@ public static class EditorApi
                 yield return new SseItem<string>(JsonSerializer.Serialize(
                     frame.Objects.Select(o => new
                     {
-                        id = o.ObjectId, kind = o.Kind == DetectionKind.Vehicle ? "vehicle" : "person", objectId = o.ObjectKey,
+                        id = o.ObjectId,
+                        kind = o.Kind switch
+                        {
+                            DetectionKind.Vehicle => "vehicle",
+                            DetectionKind.Aircraft => "aircraft",
+                            DetectionKind.Drone => "drone",
+                            _ => "person",
+                        },
+                        objectId = o.ObjectKey,
                         o.Box.Left, o.Box.Top, o.Box.Right, o.Box.Bottom,
                         x = o.Pose.X, z = o.Pose.Z, heading = o.Pose.Heading,
                     }),
@@ -433,11 +454,15 @@ public static class EditorApi
             if (camera == null) return Results.NotFound();
             if (camera.Kind != CameraKind.Ptz || camera.Ptz is not { } limits)
                 return Results.Problem($"Camera {camera.Id} has no PTZ head.", statusCode: StatusCodes.Status409Conflict);
-            var eye = CameraPose.From(camera, scene.Current.World, time.GetUtcNow(), default).Position;
+            var now = time.GetUtcNow();
+            var eye = CameraPose.From(camera, scene.Current.World, now, default).Position;
             var direction = new Vector3(target.X, target.Y, target.Z) - eye;
             if (direction.LengthSquared() < 1e-6f)
                 return Results.Problem("The point is where the camera is.", statusCode: StatusCodes.Status409Conflict);
-            var (pan, tilt) = CameraPose.PanTiltTowards(camera, direction);
+            var host = CameraPose.HostOf(camera, scene.Current.World, now);
+            var (pan, tilt) = host is { } h
+                ? CameraPose.PanTiltTowards(camera, direction, h.Orientation)
+                : CameraPose.PanTiltTowards(camera, direction);
             if (!limits.EndlessPan)
             {
                 // The same direction one turn either way may be the one inside the limits.
@@ -474,6 +499,21 @@ public static class EditorApi
             return Results.Json(new
             {
                 utcTime = now, x = drive.X, y = snapshot.Scene.Terrain.HeightAt(drive.X, drive.Z), z = drive.Z, heading = drive.Heading,
+            }, CompactJson);
+        });
+
+        app.MapGet("/api/aircraft/{id}/pose", (string id, SceneState scene, TimeProvider time) =>
+        {
+            var aircraft = scene.Current.World.Aircraft.FirstOrDefault(a => SameId(a.Id, id));
+            if (aircraft == null) return Results.NotFound();
+            var now = time.GetUtcNow();
+            var flight = AircraftMotion.PoseAt(aircraft, now);
+            return Results.Json(new
+            {
+                utcTime = now,
+                x = flight.Position.X, y = flight.Position.Y, z = flight.Position.Z,
+                yaw = flight.Yaw, pitch = flight.Pitch, roll = flight.Roll,
+                speed = flight.Speed, moving = flight.Moving, velocity = Xyz(flight.Velocity),
             }, CompactJson);
         });
     }
@@ -539,6 +579,8 @@ public static class EditorApi
     }
 
     private static object Xyz(Vector3 v) => new { x = v.X, y = v.Y, z = v.Z };
+
+    private static object Xyz(Vec3 v) => new { x = v.X, y = v.Y, z = v.Z };
 
     private static IResult WithHead(SceneState scene, string id, Action<CameraModel> command)
     {

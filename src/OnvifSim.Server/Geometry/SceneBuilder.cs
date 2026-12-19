@@ -76,6 +76,17 @@ public static class SceneBuilder
         return Chunk(vehicle.Id, mesh);
     }
 
+    // An aircraft at a pose, in absolute world coordinates with its full orientation (yaw, pitch, roll);
+    // drawn anew every frame, as it flies.
+    public static SceneChunk AircraftChunk(AircraftModel aircraft, AircraftPose pose)
+    {
+        var local = AircraftMesh.Build(aircraft);
+        var mesh = new Mesh();
+        var position = new Vector3(pose.Position.X, pose.Position.Y, pose.Position.Z);
+        mesh.Append(local, pose.Orientation.ToWorldMatrix(position));
+        return Chunk(aircraft.Id, mesh);
+    }
+
     // How far apart the strip of a road takes the ground's height, along it and across it, and how high
     // above the ground it lies so the terrain does not show through.
     private const float RoadSampleSpacing = 2;

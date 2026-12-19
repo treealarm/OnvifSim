@@ -44,10 +44,11 @@ public readonly record struct RadarProjection(int Width, int Height, float Scale
 }
 
 // The synthetic top-down view of a radar: a neutral background with the world's square, a coordinate
-// grid, the terrain border and a marker for every person and car of the ground-truth frame. It is a
-// visualization only: the world model is the source of truth, and boxes come from the pixels actually
-// painted so BoundingBox and the marker are one rectangle. The orientation of a vehicle's rectangle is
-// its body Orientation.Yaw; the direction arrow uses Velocity through Direction, so the two can differ.
+// grid, the terrain border and a marker for every person, car and aircraft of the ground-truth frame.
+// It is a visualization only: the world model is the source of truth, and boxes come from the pixels
+// actually painted so BoundingBox and the marker are one rectangle. The orientation of an oriented
+// marker is its body Orientation.Yaw; the direction arrow uses Velocity through Direction, so the two
+// can differ.
 public static class RadarViewRenderer
 {
     // The smallest marker size, pixels: every marker is at least this wide and tall, with its centre
@@ -62,6 +63,7 @@ public static class RadarViewRenderer
     public static readonly RadarColor BorderColor = new(0x46, 0x52, 0x5e);
     public static readonly RadarColor PersonColor = new(0x00, 0xe5, 0xff);
     public static readonly RadarColor VehicleColor = new(0xff, 0xb3, 0x00);
+    public static readonly RadarColor AircraftColor = new(0x7d, 0xff, 0x6a);
     public static readonly RadarColor DirectionColor = new(0xff, 0xff, 0xff);
 
     // Draws the world and the objects of the frame; pure, so the same world and moment give the same
@@ -77,11 +79,14 @@ public static class RadarViewRenderer
         foreach (var obj in frame.Objects)
         {
             var (sx, sy) = projection.ToScreen(obj.Position);
-            var pixels = obj.Class == GroundTruthClass.Vehicle
-                ? DrawVehicle(image, obj, projection, sx, sy)
-                : DrawPerson(image, obj, projection, sx, sy);
+            var pixels = obj.Class switch
+            {
+                GroundTruthClass.Person => DrawPerson(image, obj, projection, sx, sy),
+                GroundTruthClass.Vehicle => DrawOriented(image, obj, projection, sx, sy, VehicleColor),
+                _ => DrawOriented(image, obj, projection, sx, sy, AircraftColor),
+            };
             if (pixels is not { } box) continue;
-            if (obj.Direction is { } direction) DrawDirection(image, sx, sy, direction.Yaw);
+            if (obj.Direction?.Yaw is { } yaw) DrawDirection(image, sx, sy, yaw);
             markers.Add(new RadarMarker(obj, projection.ToFrameBox(box.MinX, box.MinY, box.MaxX, box.MaxY)));
         }
         return new RadarView(image, markers);
@@ -129,7 +134,7 @@ public static class RadarViewRenderer
         return minX == int.MaxValue ? null : (minX, minY, maxX, maxY);
     }
 
-    private static (int MinX, int MinY, int MaxX, int MaxY)? DrawVehicle(Frame image, GroundTruthObject obj, RadarProjection projection, float sx, float sy)
+    private static (int MinX, int MinY, int MaxX, int MaxY)? DrawOriented(Frame image, GroundTruthObject obj, RadarProjection projection, float sx, float sy, RadarColor color)
     {
         // Orientation.Yaw is the body's heading clockwise from north; north is up the screen (-Y).
         float yaw = obj.Orientation.Yaw * MathF.PI / 180f;
@@ -151,7 +156,7 @@ public static class RadarViewRenderer
                 float dx = x + 0.5f - sx, dy = y + 0.5f - sy;
                 if (MathF.Abs(dx * fx + dy * fy) > halfLength) continue;
                 if (MathF.Abs(dx * rx + dy * ry) > halfWidth) continue;
-                SetPixel(image, x, y, VehicleColor);
+                SetPixel(image, x, y, color);
                 minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
                 minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
             }

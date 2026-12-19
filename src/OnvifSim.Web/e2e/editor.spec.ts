@@ -392,6 +392,68 @@ test('a camera listens where the inspector says', async ({ page, request }) => {
   }
 });
 
+// An aircraft is drawn as a route with an absolute altitude; its card edits it and a camera can be
+// mounted on it, riding the host instead of standing on the ground.
+test('an aircraft is drawn with a 3D route and can carry a camera', async ({ page, request }) => {
+  await openEditor(page);
+  await openGroup(page, 'Draw');
+  await page.getByRole('button', { name: 'Drone', exact: true }).click();
+  const box = await page.locator('.viewport canvas').boundingBox();
+  if (!box) throw new Error('The viewport is not on screen.');
+  for (const [fx, fy] of [[0.25, 0.72], [0.5, 0.74], [0.75, 0.72]]) await page.mouse.click(box.x + box.width * fx, box.y + box.height * fy);
+  await expect(page.getByText('3 points; double-click or Enter to finish')).toBeVisible();
+  await page.keyboard.press('Enter');
+
+  const heading = page.getByRole('heading', { level: 2 });
+  await expect(heading).toContainText('Drone');
+  const aircraftId = (await heading.locator('span').textContent()) ?? '';
+  let cameraId = '';
+  try {
+    await expect.poll(async () => (await world(request)).aircraft.find((a) => a.id === aircraftId)?.route.length).toBe(3);
+    const drawn = (await world(request)).aircraft.find((a) => a.id === aircraftId)!;
+    expect(drawn.kind).toBe('quadcopter');
+    // A new drone starts at the preset altitude, kept explicitly on every point.
+    expect(drawn.route[0].y).toBe(30);
+    await expect(page.locator('.tree').getByRole('button', { name: new RegExp(`Drone ${aircraftId}`) })).toBeVisible();
+
+    const altitude = page.locator('.points li').first().getByLabel('Altitude', { exact: true });
+    await altitude.fill('45');
+    await altitude.blur();
+    await expect.poll(async () => (await world(request)).aircraft.find((a) => a.id === aircraftId)?.route[0].y).toBe(45);
+
+    // A quadcopter may keep its own heading and fly sideways.
+    await page.getByLabel('Face the way it flies', { exact: true }).uncheck();
+    await expect.poll(async () => (await world(request)).aircraft.find((a) => a.id === aircraftId)?.heading).toBe(0);
+    await setNumber(page, 'Body heading', 90);
+    await expect.poll(async () => (await world(request)).aircraft.find((a) => a.id === aircraftId)?.heading).toBe(90);
+
+    await page.getByLabel('Kind', { exact: true }).selectOption('fixedWing');
+    await expect(heading).toContainText('Aircraft');
+    await expect.poll(async () => (await world(request)).aircraft.find((a) => a.id === aircraftId)?.kind).toBe('fixedWing');
+
+    // A camera can be mounted on the aircraft; it then rides it.
+    const aircraft = (await world(request)).aircraft.find((a) => a.id === aircraftId)!;
+    await placeOnGround(page, 'Fixed camera');
+    await expect(heading).toContainText(/cam\d+/);
+    cameraId = (await heading.locator('span').textContent()) ?? '';
+    await page.getByLabel('Mounted on', { exact: true }).selectOption({ label: `Aircraft ${aircraftId}` });
+    await expect.poll(async () => (await cameraById(request, cameraId))?.mountedOnAircraftId).toBe(aircraftId);
+    expect(aircraft.route.length).toBe(3);
+
+    // Unmount it before deleting the aircraft: a camera whose host is gone is refused.
+    await page.getByLabel('Mounted on', { exact: true }).selectOption('Standing on the ground');
+    await expect.poll(async () => (await cameraById(request, cameraId))?.mountedOnAircraftId ?? null).toBeNull();
+
+    // Select the aircraft again in Contents and delete it.
+    await page.locator('.tree').getByRole('button', { name: new RegExp(`Aircraft ${aircraftId}`) }).click();
+    await page.getByRole('button', { name: 'Delete aircraft', exact: true }).click();
+    await expect.poll(async () => (await world(request)).aircraft.find((a) => a.id === aircraftId)).toBeUndefined();
+  } finally {
+    if (cameraId) await request.delete(`/api/cameras/${cameraId}`);
+    await request.delete(`/api/aircraft/${aircraftId}`);
+  }
+});
+
 test('a virtual radar is added, edited and removed in the editor', async ({ page, request }) => {
   await openEditor(page);
   const radarId = 'radar1';
@@ -1019,9 +1081,14 @@ async function world(request: APIRequestContext) {
   return (await (await request.get('/api/world')).json()) as {
     cameras: {
       id: string; name: string; hFov: number; bindAddress?: string | null; rtspPort?: number;
+      mountedOnVehicleId?: string | null; mountedOnAircraftId?: string | null;
       streams?: { token: string; path: string }[];
       relayOutputs?: { token: string }[]; digitalInputs?: { token: string }[];
       users?: { username: string; password: string }[];
+    }[];
+    aircraft: {
+      id: string; kind: string; route: { x: number; y: number; z: number }[];
+      heading?: number | null;
     }[];
     radars: {
       id: string; name: string; onvifPort: number; bindAddress?: string | null; rtspPort: number;

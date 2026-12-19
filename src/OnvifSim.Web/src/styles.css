@@ -718,6 +718,16 @@ input.pending {
   color: var(--muted);
 }
 
+/* A toolbar hint changes text while a tool is in use; keeping it on one fixed-width line stops the
+   header from re-wrapping and resizing the viewport under the cursor. */
+.toolbar .hint {
+  flex: 0 0 460px;
+  width: 460px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .points {
   margin: 0;
   padding-left: 0;

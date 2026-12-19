@@ -134,8 +134,14 @@ public static class MetadataDocument
         writer.WriteAttributeString("UUID", obj.ObjectKey);
         writer.WriteStartElement("Appearance", tt);
         WriteShape(writer, obj.Box);
-        string type = obj.Kind == DetectionKind.Vehicle ? "Vehicle" : "Human";
-        WriteClass(writer, type, type);
+        var (candidate, type) = obj.Kind switch
+        {
+            DetectionKind.Vehicle => ("Vehicle", "Vehicle"),
+            DetectionKind.Aircraft => ("Other", "Aircraft"),
+            DetectionKind.Drone => ("Other", "Drone"),
+            _ => ("Human", "Human"),
+        };
+        WriteClass(writer, candidate, type);
         writer.WriteEndElement();
         writer.WriteEndElement();
     }
@@ -151,10 +157,17 @@ public static class MetadataDocument
 
         writer.WriteStartElement("Appearance", tt);
         WriteShape(writer, obj.Box);
-        // The metadata schema's ClassCandidate Type enumeration spells the vehicle value "Vehical";
-        // tt:Type (a free string) carries the proper "Vehicle".
-        WriteClass(writer, truth.Class == GroundTruthClass.Vehicle ? "Vehical" : "Human",
-            truth.Class == GroundTruthClass.Vehicle ? "Vehicle" : "Human");
+        // The metadata schema's ClassCandidate Type enumeration spells the vehicle value "Vehical" and
+        // has no aircraft class, so aircraft use "Other"; tt:Type (a free string) carries the proper
+        // class name, matching the camera's.
+        var (candidate, type) = truth.Class switch
+        {
+            GroundTruthClass.Vehicle => ("Vehical", "Vehicle"),
+            GroundTruthClass.Aircraft => ("Other", "Aircraft"),
+            GroundTruthClass.Drone => ("Other", "Drone"),
+            _ => ("Human", "Human"),
+        };
+        WriteClass(writer, candidate, type);
 
         writer.WriteStartElement("Extension", tt);
         writer.WriteStartElement("ons", "GroundTruth", ons);
@@ -185,7 +198,8 @@ public static class MetadataDocument
         if (truth.Direction is { } direction)
         {
             writer.WriteStartElement("Direction", tt);
-            writer.WriteAttributeString("yaw", Number(direction.Yaw));
+            if (direction.Yaw is { } yaw) writer.WriteAttributeString("yaw", Number(yaw));
+            if (direction.Pitch is { } pitch) writer.WriteAttributeString("pitch", Number(pitch));
             writer.WriteEndElement();
         }
         writer.WriteEndElement();

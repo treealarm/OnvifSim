@@ -187,6 +187,8 @@ function PointHandles({ points, terrain }: { points: GroundPoint[]; terrain: Ter
 function DrawingPreview({ terrain }: { terrain: Terrain }) {
   const tool = useEditor((s) => s.tool);
   if (tool.kind !== 'draw' || tool.points.length === 0) return null;
+  // Aircraft routes are drawn at their altitude by AircraftView, not on the ground.
+  if (tool.what === 'aircraft' || tool.what === 'drone') return null;
   const outline = tool.what === 'building' && tool.points.length > 2 ? [...tool.points, tool.points[0]] : tool.points;
   return (
     <>

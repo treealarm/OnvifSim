@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Aircraft: fixed-wing aircraft and quadcopters fly 3D routes.** A world may hold `aircraft` with a
+  kind (`fixedWing` or `quadcopter`), a route of points whose Y is absolute altitude in world metres,
+  speed, loop/reverse, dimensions, paint and `detectable`. A one-point route hovers (a quadcopter) or
+  stands at its first point; `AircraftMotion` is deterministic by the clock like walkers and cars. A
+  fixed-wing aircraft pitches along its climb and banks into the next turn; a quadcopter may keep a
+  body heading of its own and lean into its horizontal movement, so it can fly sideways. Cameras see
+  aircraft with exact boxes (occluded by terrain and buildings, classed `Aircraft` or `Drone`), and the
+  radar reports them alongside people and cars with the same UUID, full 3D velocity, absolute
+  altitude, dimensions and yaw/pitch/roll. Radar metadata adds `Direction/@pitch` for aircraft and
+  omits `Direction/@yaw` when the horizontal component is near zero; aircraft use the schema's `Other`
+  class candidate with `tt:Type` `Aircraft` or `Drone`.
+- **A camera can ride an aircraft.** `mountedOnAircraftId` sits beside `mountedOnVehicleId` (exactly
+  one host), and the camera's offset and mount orientation are in the host's own frame: on an aircraft
+  it follows the full yaw/pitch/roll, and a PTZ head composes with it. The host stays out of its own
+  picture and camera analytics; `GetGeoLocation` reports the host's pose and `SetGeoLocation` is
+  refused. The editor draws aircraft with their 3D route and lets a camera pick a car or an aircraft
+  as its host.
 - **A virtual radar publishes the whole world as ground truth.** A radar is an ONVIF analytics
   device of its own — not a camera, with no place in the 3D scene — added from the editor's **Add**
   palette and listed under **Radars** in the contents tree. Its card edits the name, ONVIF port

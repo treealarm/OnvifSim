@@ -20,7 +20,7 @@ public static class AngleGrid
     private static readonly Rgb TiltColor = new(120, 220, 255);
     private static readonly Rgb Outline = new(20, 20, 20);
 
-    public static void Draw(Frame frame, CameraModel camera, CameraPose pose, PtzPosition ptz)
+    public static void Draw(Frame frame, CameraModel camera, CameraPose pose, PtzPosition ptz, Orientation? hostOrientation = null)
     {
         var view = new View(frame, pose);
         float hfov = Math.Clamp(pose.HFov, 0.5f, 170f);
@@ -37,8 +37,9 @@ public static class AngleGrid
         float panLow = centrePan - panHalf, panHigh = centrePan + panHalf;
 
         // In the mount's own frame, so the lines stay lines of equal pan and tilt on a mount that leans
-        // or hangs on its side.
-        Vector3 Direction(float pan, float tilt) => CameraPose.HeadOrientation(camera, pan, tilt).Forward;
+        // or hangs on its side (or rides a vehicle or aircraft).
+        var mount = hostOrientation is { } host ? CameraPose.MountOn(camera, host) : CameraPose.Mount(camera);
+        Vector3 Direction(float pan, float tilt) => mount.Compose(Orientation.FromAngles(pan, tilt, 0)).Forward;
 
         for (float pan = MathF.Ceiling(panLow / step) * step; pan <= panHigh; pan += step)
             DrawCurve(frame, view, i => Direction(pan, tiltLow + (tiltHigh - tiltLow) * i / SamplesPerLine));

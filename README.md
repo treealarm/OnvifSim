@@ -50,7 +50,7 @@ editor, and put away the ones you no longer use without losing them.
   at `/<camera id>/h264`); add or remove streams in the camera panel.
 
 **Analytics with exact answers**
-- Every camera reports the people and cars it sees, as a camera's own analytics would: boxes with
+- Every camera reports the people, cars and aircraft it sees, as a camera's own analytics would: boxes with
   object ids in the ONVIF metadata track of its RTSP streams (`vnd.onvif.metadata`), five times a
   second. A person is classed `Human`, a moving car `Vehicle`.
 - The boxes are exact, to the pixel of the picture, and objects hidden behind a house or a hill are
@@ -60,21 +60,26 @@ editor, and put away the ones you no longer use without losing them.
   `tns1:RuleEngine/CellMotionDetector/Motion`) while someone or a car is in view.
 
 **A virtual radar for ground truth**
-- A radar is an ONVIF analytics device of its own, not a camera. It reports every person walking and
-  every moving car in the world — whatever `detectable` says, behind a house or outside every
-  camera's view — with the world's id in `UUID` (e.g. `walker-1`), an integer `ObjectId` that is not
-  reused while the session lives, and `tt:ObjectTree/tt:Delete` when an object leaves the world.
+- A radar is an ONVIF analytics device of its own, not a camera. It reports every person walking,
+  every moving car and every aircraft — fixed-wing or quadcopter — in the world, whatever `detectable`
+  says, behind a house or outside every camera's view, with the world's id in `UUID` (e.g.
+  `walker-1`), an integer `ObjectId` that is not reused while the session lives, and
+  `tt:ObjectTree/tt:Delete` when an object leaves the world.
 - Its fixed Media2 profile **Radar View** carries a synthetic 2D video and metadata in one RTSP
   stream. `track1` is an orthogonal top-down view of the whole world (Motion JPEG, 1280×720, 10 fps,
   north up, fixed scale, no zoom): a neutral background, a 50 m grid and the terrain border, people
-  as circles, cars as oriented rectangles with a direction arrow, and small objects boxed by a
-  marker of at least 12 px whose centre stays exact. The picture is a visualization only — the world
-  model is the source of truth — and `BoundingBox` is the rectangle of the marker actually drawn.
-  `GetSnapshotUri` / `/onvif/snapshot.jpg` returns the same view as a JPEG.
+  as circles, cars and aircraft as oriented rectangles with a direction arrow, and small objects
+  boxed by a marker of at least 12 px whose centre stays exact. The picture is a visualization only —
+  the world model is the source of truth — and `BoundingBox` is the rectangle of the marker actually
+  drawn. `GetSnapshotUri` / `/onvif/snapshot.jpg` returns the same view as a JPEG.
 - Each object carries world metres (X east, Y up, Z south) in the `urn:onvifsim` extension
   `tt:Appearance/tt:Extension/ons:GroundTruth` (`Position`, `Velocity`, `Dimensions`,
   `Orientation` yaw/pitch/roll), WGS84 in `tt:GeoLocation`, and `tt:Behaviour/Speed` and
-  `tt:Behaviour/Direction` computed from the velocity vector.
+  `tt:Behaviour/Direction` computed from the velocity vector. Aircraft are classed `Aircraft` (fixed
+  wing) and `Drone` (quadcopter), matching the camera analytics' classes; an aircraft's route Y is
+  absolute altitude, its `Velocity` is a full 3D vector, and `Direction` adds `pitch` from the
+  vertical speed (a quadcopter flying sideways differs between `Orientation/Yaw` and
+  `Direction/Yaw`).
 - ONVIF Device, Media2 and Analytics services (`GetSupportedMetadata` with the `urn:onvifsim` type
   and a deterministic `SampleFrame`), WS-Discovery, and authentication with per-radar users as on
   cameras.
@@ -119,13 +124,18 @@ editor, and put away the ones you no longer use without losing them.
   where a second pair — a master looking back along the way out, a slave between it and the door —
   follows the person who walks out and turns along the road, a camera riding the car and relays
   wired to a lamp and a sensor ship as an example.
-- See each camera's picture beside the 3D view, with the people and cars its analytics reports
-  boxed, and drive PTZ cameras with a joystick.
+- See each camera's picture beside the 3D view, with the people, cars and aircraft its analytics
+  reports boxed, and drive PTZ cameras with a joystick.
 - See where every camera looks at a glance: each view is a prism in a colour of its own, with the
   grid of rays where its picture meets the ground or an object — the patch it really covers, even
   when part of that picture looks over the horizon. **Cutaway** opens a building from above.
-- Find every object, camera, road, person and moving car in the contents tree and select it there —
-  the reliable way to reach a person only a few pixels tall in the 3D view.
+- Draw 3D routes for fixed-wing aircraft and quadcopters, put a camera on one or a car (its mount is
+  then in the host's own frame, following the full host orientation), and mount camera analytics on
+  aircraft too: an aircraft is classed `Aircraft` or `Drone` in the camera's metadata, is hidden by
+  terrain and buildings from a camera's view while the radar still reports it, and a camera on an
+  aircraft does not see its own host.
+- Find every object, camera, road, person, moving car and aircraft in the contents tree and select
+  it there — the reliable way to reach a person only a few pixels tall in the 3D view.
 - Add a virtual radar from the palette; it has no place in the 3D scene, so it is created at once
   and listed under **Radars** in the contents tree. Its card edits the name, ONVIF and RTSP ports,
   bind address and users, shows the ONVIF URL and RTSP URI, and describes the fixed **Radar View**
@@ -321,9 +331,11 @@ is marked with a dot, so the viewport keeps doing exactly what it did until anot
   click. **Cutaway**, at the left of the tools row, clips the objects and devices above
   2.5 m so a room can be seen and edited from above; a click above the cut plane goes through to what
   stands behind it.
-- **Draw** roads, people, car routes and building outlines: click the ground point by point and
-  finish with a double-click or Enter. A person walks their route, a car drives theirs over and over;
-  a car turns to follow the route. **Closed loop** makes the last point join the first, so they go
+- **Draw** roads, people, car routes, aircraft routes and building outlines: click the ground point
+  by point and finish with a double-click or Enter. A person walks their route, a car drives theirs
+  over and over; a car turns to follow the route. An **Aircraft** or **Drone** route is drawn the same
+  way at a default altitude, then its points' absolute altitude, kind, speed, sizes and paint are
+  edited in its card; a quadcopter may also keep its own body heading and fly sideways. **Closed loop** makes the last point join the first, so they go
   round; left open, they turn round at the last point and come back. A road can be closed into a ring
   the same way. Every camera sees them move: where they are follows from the clock, so all streams and
   snapshots agree. Drag the points of a selected road or route to reshape it. A selected building's
@@ -333,8 +345,8 @@ is marked with a dot, so the viewport keeps doing exactly what it did until anot
   refused ring keeps its points, so it can be added to or cancelled with Escape; nothing is written
   until it is finished. Openings are cut into the outer walls only, not into courtyard walls.
 - **Terrain** brushes: Raise, Lower, Smooth and Flatten, with radius and strength.
-- **Contents** lists every camera, object, road, person and moving car in the world on the left.
-  Objects are grouped by type, and opening a type shows its ids. Clicking a row selects it exactly as
+- **Contents** lists every camera, object, road, person, moving car and aircraft in the world on the
+  left. Objects are grouped by type, and opening a type shows its ids. Clicking a row selects it exactly as
   clicking it in 3D does — the reliable way to reach a person only a few pixels tall. The **World
   environment** row shows the sun, sky, fog and terrain settings.
 
@@ -347,7 +359,9 @@ is marked with a dot, so the viewport keeps doing exactly what it did until anot
   adjustments, users, the address and ports they listen on, and a colour of their own, which their
   body and the prism of where they look take in the editor and in the other cameras' pictures. A
   PTZ camera gets a joystick (drag it, or focus it and hold the arrow keys), zoom buttons and
-  pan/tilt/zoom boxes that drive the same PTZ head as ONVIF clients.
+  pan/tilt/zoom boxes that drive the same PTZ head as ONVIF clients. **Mounted on** picks a car or
+  an aircraft as the host; the camera's offset and orientation are then in the host's own frame and
+  follow its full motion (an aircraft's yaw, pitch and roll).
   Every stream has a name, a path and its own encoder settings; **Add** makes a new profile, **Remove**
   takes it and its RTSP path away, and at least one stream stays. **Bind address** makes the camera's
   ONVIF listener and RTSP port listen on one interface; **RTSP port** 0 keeps the global one.
@@ -387,10 +401,10 @@ is marked with a dot, so the viewport keeps doing exactly what it did until anot
   <img src="docs/images/car-route.png" alt="A moving car selected: its route on the ground, speed, body and plate settings" width="90%">
 </p>
 
-- **Analytics**: the camera's picture boxes the people and cars its analytics reports, with their
-  object ids, exactly as the metadata stream sends them; the panel turns analytics and the PTZ
-  position in the metadata on and off, and a person's or car's own panel can leave it out of every
-  camera's analytics ("Seen by analytics"), so it only appears in the picture.
+- **Analytics**: the camera's picture boxes the people, cars and aircraft its analytics reports,
+  with their object ids, exactly as the metadata stream sends them; the panel turns analytics and
+  the PTZ position in the metadata on and off, and a person's, car's or aircraft's own panel can
+  leave it out of every camera's analytics ("Seen by analytics"), so it only appears in the picture.
 - **World**: sun, sky colours, fog, terrain size and ground colour, and what the camera pictures show
   of the other cameras: their bodies, and optionally the wire frame of where they look.
 - **Worlds**: the header's world list switches worlds; **Manage worlds** creates, trashes and
@@ -404,7 +418,7 @@ port 18180; `npm run e2e` runs the browser test.
 |---|---|
 | `GET /api/world`, `PUT /api/world` | the active world as JSON |
 | `GET /api/worlds`, `POST /api/worlds`, `POST /api/worlds/{name}/activate`, `POST /api/worlds/{name}/trash`, `POST /api/trash/{name}/restore`, `DELETE /api/trash` | the world library; see [Worlds](#worlds) |
-| `PUT`, `DELETE /api/objects/{id}`, `/api/roads/{id}`, `/api/walkers/{id}`, `/api/vehicles/{id}`, `/api/cameras/{id}`, `/api/radars/{id}` | add, replace or remove one object, road, walker, moving car, camera or radar |
+| `PUT`, `DELETE /api/objects/{id}`, `/api/roads/{id}`, `/api/walkers/{id}`, `/api/vehicles/{id}`, `/api/aircraft/{id}`, `/api/cameras/{id}`, `/api/radars/{id}` | add, replace or remove one object, road, walker, moving car, aircraft, camera or radar |
 | `PUT /api/terrain`, `PUT /api/environment`, `PUT /api/geo` | the terrain, the sun, sky and fog, or the world's place on the Earth |
 | `PUT /api/cameras/{id}/io` | a camera's relay outputs, digital inputs and the wires leaving its relays |
 | `PUT /api/cameras/{id}/relays/{token}` `{ "active": true }` | energise or release a relay |
@@ -414,10 +428,11 @@ port 18180; `npm run e2e` runs the browser test.
 | `GET /api/cameras` | camera list |
 | `GET /api/cameras/{id}/snapshot.jpg` | one rendered frame |
 | `GET /api/cameras/{id}/mjpeg` | live Motion JPEG (open it in a browser) |
-| `GET /api/cameras/{id}/analytics` | server-sent events: the people and cars the camera's analytics sees, five times a second, each with its `kind`, `objectId` and where it is on the ground (`x`, `z`, `heading`) |
+| `GET /api/cameras/{id}/analytics` | server-sent events: the people, cars and aircraft the camera's analytics sees, five times a second, each with its `kind`, `objectId` and where it is in the world (`x`, `z`, `heading`) |
 | `GET /api/cameras/{id}/pose` | ground truth: where the camera stands (absolute, terrain included) and looks (heading and pitch with the PTZ head, the picture's own axes `forward`, `right`, `up`, field of view from the zoom) |
 | `POST /api/cameras/{id}/ptz/aim` | turn a PTZ head until a point of the world (`x`, `y`, `z`, absolute) is in the middle of its picture; answers the pan and tilt, or 409 beyond the head's limits |
-| `GET /api/walkers/{id}/pose`, `/api/vehicles/{id}/pose` | ground truth: where a walker or a car is at this moment |
+| `GET /api/walkers/{id}/pose`, `/api/vehicles/{id}/pose`, `/api/aircraft/{id}/pose` | ground truth: where a walker, a car or an aircraft (3D position, orientation, velocity) is at this moment |
+| `POST /api/aircraft/meshes` | meshes of aircraft keyed by the ids sent, for the editor |
 | `GET /api/cameras/{id}/recording` | the camera's own recording: whether it records, whether it is online, its retention and the spans it holds |
 | `PUT /api/cameras/{id}/recording` | `{"recording": false}` stops the camera's own recording, `true` starts it again |
 | `PUT /api/cameras/{id}/network` | `{"online": false}` cuts the camera off the network (it goes on recording), `true` brings it back |
@@ -467,10 +482,11 @@ default 10 fps, ~7 s at 3 fps. VLC and GStreamer show the first frame at once.
 
 Every stream of a camera carries a second track, the ONVIF metadata stream (`m=application`,
 `vnd.onvif.metadata/90000`, `{stream}/track2`), as cameras with analytics do. Each document is a
-`tt:MetadataStream` with a scene frame: every person and moving car the camera sees is a
+`tt:MetadataStream` with a scene frame: every person, moving car and aircraft the camera sees is a
 `tt:Object` with an `ObjectId` that stays the same while it stays in view, a `BoundingBox` and
-`CenterOfGravity` in ONVIF's normalized frame coordinates (-1..1, y up) and the class `Human` or
-`Vehicle`. A document goes out with every look of the analytics (five a second) while something is
+`CenterOfGravity` in ONVIF's normalized frame coordinates (-1..1, y up) and the class `Human`,
+`Vehicle`, or `tt:Type` `Aircraft` / `Drone` (with the schema's `ClassCandidate` `Other`) for
+aircraft. A document goes out with every look of the analytics (five a second) while something is
 in view, one more when the last object leaves, and once a second otherwise. With `ptzStatus` on, a
 PTZ camera adds its `tt:PTZStatus`.
 
@@ -481,13 +497,17 @@ want the track simply do not set it up; ffmpeg shows it as a data stream (`-map 
 A radar's metadata track carries ground truth for the whole world on the radar's 10 Hz video tick:
 each `tt:Object` has `ObjectId` (an integer unique within the session), `UUID` (the world id, e.g.
 `walker-1`), `Appearance/Shape/BoundingBox` and `CenterOfGravity` in normalized frame coordinates of
-the synthetic view, `Appearance/Class` (`Human` or `Vehicle`), `GeoLocation`, `Behaviour/Speed` and
+the synthetic view, `Appearance/Class` (`Human`, `Vehicle`, or `tt:Type` `Aircraft` / `Drone` with
+the schema's `ClassCandidate` value `Other` for aircraft), `GeoLocation`, `Behaviour/Speed` and
 `Behaviour/Direction`, and the extension `Appearance/Extension/ons:GroundTruth` in `urn:onvifsim`
 with `Position`, `Velocity`, `Dimensions` (width, height, depth) and `Orientation` (yaw, pitch,
 roll). Coordinates are world metres — X east, Y up, Z south — with `Position` at the centre of the
-object's base. `Direction/@yaw` is the direction of the velocity vector in the device frame: 0° is
-to the right (east), 90° forward (north), normalized to [−180°, 180°]; it is absent while the
-object stands still. An object that leaves the world is reported in `tt:ObjectTree/tt:Delete` with
+object's base; an aircraft's Y is its absolute altitude and its `Velocity` is a full 3D vector.
+`Direction/@yaw` is the direction of the velocity vector in the device frame: 0° is to the right
+(east), 90° forward (north), normalized to [−180°, 180°]; aircraft also carry `Direction/@pitch`,
+positive while climbing, and omit `yaw` when the horizontal component is near zero. `Direction` is
+absent while the object stands still. An aircraft's `Orientation` is its body orientation; a
+quadcopter flying sideways can have `Orientation/Yaw` and `Direction/@yaw` point differently. An object that leaves the world is reported in `tt:ObjectTree/tt:Delete` with
 its `ObjectId` and `UUID`; if the same `UUID` returns it gets a new `ObjectId`. An `ObjectId` is
 not reused for the life of the session. A document goes out on every tick while there is something
 to report or to delete, and once a second as a heartbeat when the frame is empty.
@@ -557,8 +577,9 @@ WS-Discovery, so ONVIF Device Manager, an NVR or `OnvifLib.Probe --discovery` li
   circuit is not in that idle condition, so the value flips when `IdleState` is changed.
 - **Geolocation**: `GetGeoLocation` answers a camera's position and orientation from the world's
   geographic anchor; `SetGeoLocation` moves a fixed camera in the world (the orientation in the
-  request is ignored — the mount sets where it looks), and a camera mounted on a moving car answers
-  with the car's position and heading at that moment, but cannot be moved.
+  request is ignored — the mount sets where it looks), and a camera mounted on a moving car or
+  aircraft answers with its host's position and orientation (full yaw/pitch/roll on an aircraft) at
+  that moment, but cannot be moved.
 - **Events** (ver10): pull point subscriptions (`CreatePullPointSubscription`, `PullMessages`,
   `SetSynchronizationPoint`, `Renew`, `Unsubscribe`, topic filters in the ConcreteSet dialect). A
   camera raises motion on `tns1:VideoSource/MotionAlarm` and `tns1:RuleEngine/CellMotionDetector/Motion`

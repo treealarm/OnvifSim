@@ -1,5 +1,13 @@
-import { Quaternion, Vector3 } from 'three';
-import type { CameraModel } from '../model';
+import { Matrix4, Quaternion, Vector3 } from 'three';
+import {
+  aircraftPoseAt,
+  heightAt,
+  sameId,
+  vehiclePoseAt,
+  type CameraModel,
+  type Vec3,
+  type World,
+} from '../model';
 
 const degrees = 180 / Math.PI;
 
@@ -38,7 +46,7 @@ export function rolled(basis: Basis, roll: number): Basis {
 }
 
 // A frame given relative to another (in its terms: x right, y up, z backwards), in world space.
-function compose(outer: Basis, inner: Basis): Basis {
+export function composeBasis(outer: Basis, inner: Basis): Basis {
   const toWorld = (v: Vector3) =>
     outer.right.clone().multiplyScalar(v.x).addScaledVector(outer.up, v.y).addScaledVector(outer.forward, -v.z);
   return { forward: toWorld(inner.forward), right: toWorld(inner.right), up: toWorld(inner.up) };
@@ -49,6 +57,49 @@ function compose(outer: Basis, inner: Basis): Basis {
 // heading overrides the camera's, for drawing inside a group that is already turned by it.
 export function lookOf(camera: CameraModel, pan: number, tilt: number, heading = camera.heading): { head: Basis; picture: Basis } {
   const mount = cameraBasis(heading, camera.pitch, camera.roll);
-  const head = camera.kind === 'ptz' ? compose(mount, cameraBasis(pan, tilt, 0)) : mount;
+  const head = camera.kind === 'ptz' ? composeBasis(mount, cameraBasis(pan, tilt, 0)) : mount;
   return { head, picture: rolled(head, -camera.video.rotate) };
+}
+
+// A vehicle or an aircraft a camera rides at a moment: its base centre and its frame (forward, right,
+// up). Null for a camera standing on the ground or one whose host is missing.
+export interface HostPose {
+  position: Vector3;
+  basis: Basis;
+}
+
+export function hostPoseOf(camera: CameraModel, world: World, timeMs: number): HostPose | null {
+  if (camera.mountedOnVehicleId) {
+    const vehicle = world.vehicles.find((v) => sameId(v.id, camera.mountedOnVehicleId!));
+    if (!vehicle) return null;
+    const drive = vehiclePoseAt(vehicle, timeMs);
+    return {
+      position: new Vector3(drive.x, heightAt(world.terrain, drive.x, drive.z), drive.z),
+      basis: cameraBasis(drive.heading, 0, 0),
+    };
+  }
+  if (camera.mountedOnAircraftId) {
+    const aircraft = world.aircraft.find((a) => sameId(a.id, camera.mountedOnAircraftId!));
+    if (!aircraft) return null;
+    const pose = aircraftPoseAt(aircraft, timeMs);
+    return {
+      position: new Vector3(pose.x, pose.y, pose.z),
+      basis: cameraBasis(pose.yaw, pose.pitch, pose.roll),
+    };
+  }
+  return null;
+}
+
+// A point in a host's own frame (X right, Y up, Z backwards) in world coordinates.
+export function onHost(host: HostPose, local: Vec3): Vector3 {
+  return host.position.clone()
+    .addScaledVector(host.basis.right, local.x)
+    .addScaledVector(host.basis.up, local.y)
+    .addScaledVector(host.basis.forward, -local.z);
+}
+
+// The quaternion that turns a mesh built facing -Z (local X right, Y up, Z backwards) to this frame.
+export function basisQuaternion(basis: Basis): Quaternion {
+  const matrix = new Matrix4().makeBasis(basis.right, basis.up, basis.forward.clone().negate());
+  return new Quaternion().setFromRotationMatrix(matrix);
 }

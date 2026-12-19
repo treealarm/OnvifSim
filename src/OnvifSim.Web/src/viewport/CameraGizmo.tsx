@@ -1,22 +1,30 @@
 import { Line, TransformControls } from '@react-three/drei';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { useRef, useState } from 'react';
-import { Matrix4, Quaternion, Vector3, type Object3D } from 'three';
+import { Vector3, type Mesh, type Object3D } from 'three';
 import {
   heightAt,
   kindColor,
-  vehiclePoseAt,
   zoomToHFov,
   type CameraModel,
   type Environment,
   type Head,
   type Terrain,
-  type Vehicle,
+  type World,
 } from '../model';
 import { clearSelection, pickFromOsm, select, updateCamera, useEditor } from '../store';
 import { castFootprint, FOOTPRINT_COLUMNS, FOOTPRINT_ROWS, type Footprint } from './footprint';
 import { Label } from './Label';
-import { lookOf, yawDegrees } from './orientation';
+import {
+  basisQuaternion,
+  cameraBasis,
+  composeBasis,
+  hostPoseOf,
+  onHost,
+  rolled,
+  yawDegrees,
+  type Basis,
+} from './orientation';
 
 // Above whatever the view lands on, as CameraMarkers lifts the grid in the camera pictures.
 const wireLift = 0.2;
@@ -26,51 +34,50 @@ interface CameraGizmoProps {
   head: Head | undefined;
   terrain: Terrain;
   environment: Environment;
-  vehicles: Vehicle[];
+  world: World;
   // What this camera's view is drawn in, one colour per camera so overlapping views stay apart.
   viewColor: string;
   selected: boolean;
 }
 
+// Where the camera's mount points relative to its host (or the world when it stands on the ground).
+function worldBasis(look: Basis | null, camera: CameraModel, pan: number, tilt: number): Basis {
+  const mount = look ? composeBasis(look, cameraBasis(camera.heading, camera.pitch, camera.roll))
+    : cameraBasis(camera.heading, camera.pitch, camera.roll);
+  return camera.kind === 'ptz' ? composeBasis(mount, cameraBasis(pan, tilt, 0)) : mount;
+}
+
 // A camera in the viewport: a body on a mast and a prism of what it sees, standing on the first thing
-// in its way, which follows a PTZ head as it moves. The group turns with the mount heading, so the
-// rotate gizmo sets the heading; the prism is drawn in world space, where the things it meets are.
-export function CameraGizmo({ camera, head, terrain, environment, vehicles, viewColor, selected }: CameraGizmoProps) {
+// in its way, which follows a PTZ head as it moves. A camera on a vehicle or an aircraft rides its host
+// with the full host orientation. The prism is drawn in world space, where the things it meets are.
+export function CameraGizmo({ camera, head, terrain, environment, world, viewColor, selected }: CameraGizmoProps) {
   const [group, setGroup] = useState<Object3D | null>(null);
   const [footprint, setFootprint] = useState<Footprint | null>(null);
+  const mesh = useRef<Mesh>(null);
   const drawn = useRef('');
   const scene = useThree((s) => s.scene);
   const gizmo = useEditor((s) => s.gizmo);
-  const mountedVehicle = vehicles.find((v) => v.id === camera.mountedOnVehicleId);
-  const drive = mountedVehicle ? vehiclePoseAt(mountedVehicle, Date.now()) : null;
-  const turn = drive ? (-drive.heading * Math.PI) / 180 : 0;
-  const cos = Math.cos(turn);
-  const sin = Math.sin(turn);
-  const x = drive ? drive.x + camera.position.x * cos + camera.position.z * sin : camera.position.x;
-  const z = drive ? drive.z - camera.position.x * sin + camera.position.z * cos : camera.position.z;
-  const ground = drive ? heightAt(terrain, drive.x, drive.z) : heightAt(terrain, x, z);
-  const worldHeading = camera.heading + (drive?.heading ?? 0);
+  const mounted = Boolean(camera.mountedOnVehicleId || camera.mountedOnAircraftId);
+  const host = hostPoseOf(camera, world, Date.now());
+  const ground = heightAt(terrain, camera.position.x, camera.position.z);
+  const eye = host
+    ? onHost(host, camera.position)
+    : new Vector3(camera.position.x, ground + camera.position.y, camera.position.z);
   const { pan, tilt, hFov } = viewOf(camera, head);
-  // The body inside the group, which carries the heading already.
-  const body = lookOf(camera, pan, tilt, 0).head;
-  const lens = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(body.right, body.up, body.forward.clone().negate()));
-  const eye = new Vector3(x, ground + camera.position.y, z);
+  const look = worldBasis(host?.basis ?? null, camera, pan, tilt);
+  const picture = rolled(look, -camera.video.rotate);
+  const lens = basisQuaternion(look);
   const color = camera.color ?? kindColor(camera.kind);
 
-  // A camera on a car drives with it; the group is moved directly rather than through React state, so
-  // the editor follows the car at frame rate. Its field of view is not redrawn every frame: the
-  // picture in the camera panel is the ground truth for where it looks.
+  // A camera on a host moves with it; the group and the body are moved directly rather than through
+  // React state, so the editor follows it at frame rate. Its field of view is not redrawn every frame:
+  // the picture in the camera panel is the ground truth for where it looks.
   useFrame(() => {
-    if (!mountedVehicle || !group) return;
-    const pose = vehiclePoseAt(mountedVehicle, Date.now());
-    const heading = (-pose.heading * Math.PI) / 180;
-    const c = Math.cos(heading);
-    const s = Math.sin(heading);
-    group.position.set(
-      pose.x + camera.position.x * c + camera.position.z * s,
-      heightAt(terrain, pose.x, pose.z) + camera.position.y,
-      pose.z - camera.position.x * s + camera.position.z * c);
-    group.rotation.y = -((camera.heading + pose.heading) * Math.PI) / 180;
+    if (!mounted || !group) return;
+    const liveHost = hostPoseOf(camera, world, Date.now());
+    if (!liveHost) return;
+    group.position.copy(onHost(liveHost, camera.position));
+    mesh.current?.quaternion.copy(basisQuaternion(worldBasis(liveHost.basis, camera, pan, tilt)));
   });
 
   // The prism's base is where the view meets the world, so it is cast against the scene's own meshes:
@@ -78,7 +85,7 @@ export function CameraGizmo({ camera, head, terrain, environment, vehicles, view
   // camera, a PTZ head or an object may have moved since, so this looks for a change every frame and
   // casts only when there is one.
   useFrame(() => {
-    if (mountedVehicle) return;
+    if (mounted) return;
     const occluders: Object3D[] = [];
     scene.traverse((object) => {
       if (object.userData.occluder) occluders.push(object);
@@ -89,7 +96,7 @@ export function CameraGizmo({ camera, head, terrain, environment, vehicles, view
     for (const occluder of occluders) stamp += '|' + occluder.matrixWorld.elements.map((value) => value.toFixed(2)).join(',');
     if (stamp === drawn.current) return;
     drawn.current = stamp;
-    setFootprint(castFootprint(eye, lookOf(camera, pan, tilt).picture, hFov, aspect, occluders,
+    setFootprint(castFootprint(eye, picture, hFov, aspect, occluders,
       environment.fogEnd, environment.frustumLength));
   });
 
@@ -110,34 +117,31 @@ export function CameraGizmo({ camera, head, terrain, environment, vehicles, view
   }
 
   function followGround() {
-    if (!mountedVehicle && group) group.position.y = heightAt(terrain, group.position.x, group.position.z) + camera.position.y;
+    if (!mounted && group) group.position.y = heightAt(terrain, group.position.x, group.position.z) + camera.position.y;
   }
 
   function commit() {
-    if (!group || mountedVehicle) return;
+    if (!group || mounted) return;
     updateCamera({
       ...camera,
       position: { x: group.position.x, y: camera.position.y, z: group.position.z },
       heading: yawDegrees(group.quaternion),
     });
+    group.quaternion.identity();
   }
 
   return (
     <>
-      <group
-        ref={setGroup}
-        position={[x, ground + camera.position.y, z]}
-        rotation-y={(-worldHeading * Math.PI) / 180}
-      >
-        {!mountedVehicle && <Line points={[[0, -camera.position.y, 0], [0, 0, 0]]} color="#555555" lineWidth={1} />}
-        <mesh quaternion={lens} onClick={onClick}>
+      <group ref={setGroup} position={[eye.x, eye.y, eye.z]}>
+        {!mounted && <Line points={[[0, -camera.position.y, 0], [0, 0, 0]]} color="#555555" lineWidth={1} />}
+        <mesh ref={mesh} quaternion={lens} onClick={onClick}>
           <boxGeometry args={[1, 0.8, 1.6]} />
           <meshLambertMaterial color={color} emissive={selected ? '#444444' : '#000000'} />
         </mesh>
         <Label text={camera.name || camera.id} position={[0, 1.2, 0]} onClick={onClick} />
       </group>
-      {!mountedVehicle && footprint && <FootprintPrism eye={eye} footprint={footprint} color={viewColor} selected={selected} />}
-      {!mountedVehicle && selected && group && (
+      {!mounted && footprint && <FootprintPrism eye={eye} footprint={footprint} color={viewColor} selected={selected} />}
+      {!mounted && selected && group && (
         <TransformControls
           object={group}
           mode={gizmo === 'move' ? 'translate' : 'rotate'}

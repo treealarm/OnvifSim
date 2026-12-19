@@ -213,7 +213,8 @@ public class GroundTruthTests
         Assert.Equal(0f, obj.Velocity.Y);
         Assert.Equal(south * WalkSpeed, obj.Velocity.Z, 3);
         Assert.Equal(WalkSpeed, obj.Speed, 3);
-        Assert.Equal(yaw, obj.Direction!.Value.Yaw, 3);
+        Assert.Equal(yaw, obj.Direction!.Value.Yaw!.Value, 3);
+        Assert.Null(obj.Direction!.Value.Pitch);
     }
 
     [Fact]
@@ -229,7 +230,8 @@ public class GroundTruthTests
             PersonMesh.Dimensions(PersonHeight),
             new GeoPosition(0, 0, 0));
 
-        Assert.Equal(0f, obj.Direction!.Value.Yaw, 3);
+        Assert.Equal(0f, obj.Direction!.Value.Yaw!.Value, 3);
+        Assert.Null(obj.Direction!.Value.Pitch);
     }
 
     [Fact]
