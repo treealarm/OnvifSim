@@ -19,15 +19,16 @@ namespace OnvifSim.Onvif;
 // devices that are added, removed, moved to another port or bound to another address are picked up
 // whenever the world changes.
 public sealed class OnvifHost(
-    SimOptions options, WorldStore store, SceneState scene, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, CameraNetwork network,
-    DeviceIoController deviceIo, AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, FeedManager feeds,
-    HttpAuthenticator authenticator, RtspServer rtsp, HttpTunnelManager httpTunnels, ILoggerFactory loggers) : IHostedService
+    SimOptions options, WorldStore store, SceneState scene, PtzSimulator ptz, PullPoints pullPoints, RadarEventStream radarEvents, RecordingLog recordings,
+    CameraNetwork network, DeviceIoController deviceIo, AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher,
+    FeedManager feeds, HttpAuthenticator authenticator, RtspServer rtsp, HttpTunnelManager httpTunnels, ILoggerFactory loggers) : IHostedService
 {
     private sealed record Listener(string? RequestedAddress, int RequestedPort, int Port, WebApplication App);
 
     private const long MaxRequestBytes = 1024 * 1024;
 
     private readonly ILogger _logger = loggers.CreateLogger<OnvifHost>();
+    private readonly TlsSniffer _tls = new(loggers.CreateLogger<TlsSniffer>(), options.HttpsCertificate, options.HttpsCertificatePassword);
     private readonly Dictionary<string, Listener> _listeners = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _reconcileGate = new(1, 1);
     private bool _stopped;
@@ -59,6 +60,7 @@ public sealed class OnvifHost(
         try
         {
             _stopped = true;
+            await httpTunnels.CloseAllAsync();
             List<Listener> all;
             lock (_listeners)
             {
@@ -100,6 +102,7 @@ public sealed class OnvifHost(
     {
         radarSessions.ShutdownRadar(deviceId);
         pullPoints.RemoveAll(deviceId);
+        await httpTunnels.CloseDeviceAsync(deviceId);
 
         Listener? listener = null;
         await _reconcileGate.WaitAsync();
@@ -172,6 +175,7 @@ public sealed class OnvifHost(
             foreach (var (id, listener) in obsolete)
             {
                 lock (_listeners) _listeners.Remove(id);
+                await httpTunnels.CloseDeviceAsync(id);
                 await StopListenerAsync(listener);
             }
 
@@ -200,11 +204,10 @@ public sealed class OnvifHost(
         builder.Services.AddSingleton(loggers);
         // An "application started" per device would bury the log; the main application says it once.
         builder.Services.Configure<ConsoleLifetimeOptions>(o => o.SuppressStatusMessages = true);
-        var tls = new TlsSniffer(_logger);
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
         {
-            if (address == null) kestrel.ListenAnyIP(port, listen => listen.Use(tls.Middleware));
-            else kestrel.Listen(IPAddress.Parse(address), port, listen => listen.Use(tls.Middleware));
+            if (address == null) kestrel.ListenAnyIP(port, listen => listen.Use(_tls.Middleware));
+            else kestrel.Listen(IPAddress.Parse(address), port, listen => listen.Use(_tls.Middleware));
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = MaxRequestBytes;
         });
@@ -230,7 +233,14 @@ public sealed class OnvifHost(
 
     private static async Task StopListenerAsync(Listener listener)
     {
-        await listener.App.StopAsync();
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await listener.App.StopAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
         await listener.App.DisposeAsync();
     }
 
@@ -275,7 +285,7 @@ public sealed class OnvifHost(
         int rtspPort = camera != null
             ? CameraStreamsModel.EffectiveRtspPort(camera, rtsp.Port)
             : CameraStreamsModel.EffectiveRtspPort(radar!, rtsp.Port);
-        await dispatcher.HandleAsync(http, new OnvifRequestContext(device, camera, radar, store, ptz, pullPoints, recordings, deviceIo,
+        await dispatcher.HandleAsync(http, new OnvifRequestContext(device, camera, radar, store, ptz, pullPoints, radarEvents, recordings, deviceIo,
             analytics, radarSessions, dispatcher, http.Request, rtspPort, feeds.H264Available, RebootDeviceAsync));
     }
 

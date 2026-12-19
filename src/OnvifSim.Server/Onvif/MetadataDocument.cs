@@ -6,6 +6,7 @@ using System.Xml.Serialization;
 using OnvifSim.Analytics;
 using OnvifSim.Geometry;
 using OnvifSim.GroundTruth;
+using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Services;
 using OnvifSim.Onvif.Soap;
 using OnvifSim.Onvif.Wsdl;
@@ -99,6 +100,51 @@ public static class MetadataDocument
             writer.WriteEndElement();
         }
         return buffer.ToArray();
+    }
+
+    // A radar's metadata document carrying Media events (Profile M metadata stream): tt:MetadataStream
+    // with one tt:Event per notification, each a wsnt:NotificationMessage as in the Event service.
+    public static byte[] WriteRadarEvents(IReadOnlyList<NotificationMessageHolderType> notifications)
+    {
+        const string tt = OnvifNamespaces.Schema;
+        const string wsnt = "http://docs.oasis-open.org/wsn/b-2";
+        var buffer = new MemoryStream();
+        using (var writer = XmlWriter.Create(buffer, Settings))
+        {
+            writer.WriteStartDocument();
+            writer.WriteStartElement("tt", "MetadataStream", tt);
+            writer.WriteAttributeString("xmlns", "wsnt", null, wsnt);
+            writer.WriteAttributeString("xmlns", "tns1", null, MotionEvents.TopicsNamespace);
+            foreach (var notification in notifications)
+            {
+                writer.WriteStartElement("Event", tt);
+                WriteNotification(writer, notification);
+                writer.WriteEndElement();
+            }
+            writer.WriteEndElement();
+        }
+        return buffer.ToArray();
+    }
+
+    private static void WriteNotification(XmlWriter writer, NotificationMessageHolderType notification)
+    {
+        const string wsnt = "http://docs.oasis-open.org/wsn/b-2";
+        writer.WriteStartElement("wsnt", "NotificationMessage", wsnt);
+        if (notification.Topic is { } topic)
+        {
+            writer.WriteStartElement("wsnt", "Topic", wsnt);
+            if (!string.IsNullOrEmpty(topic.Dialect)) writer.WriteAttributeString("Dialect", topic.Dialect);
+            string text = topic.Any is { } nodes ? string.Concat(nodes.Select(n => n.InnerText)) : "";
+            writer.WriteString(text);
+            writer.WriteEndElement();
+        }
+        if (notification.Message is { } message)
+        {
+            writer.WriteStartElement("wsnt", "Message", wsnt);
+            message.WriteTo(writer);
+            writer.WriteEndElement();
+        }
+        writer.WriteEndElement();
     }
 
     // The deterministic sample frame GetSupportedMetadata returns: one person and one vehicle, built

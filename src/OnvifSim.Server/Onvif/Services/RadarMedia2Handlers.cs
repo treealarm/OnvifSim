@@ -112,7 +112,12 @@ public sealed class RadarMedia2Handlers(OnvifRequestContext context)
     {
         RadarMedia.CheckEncoderConfiguration(request.ConfigurationToken);
         RadarMedia.CheckProfile(request.ProfileToken);
-        return new GetVideoEncoderConfigurationOptionsResponse { Options = [RadarMedia.VideoEncoderConfigurationOptions()] };
+        var radar = Radar;
+        bool inProfile = string.IsNullOrEmpty(request.ProfileToken) || RadarMedia.HasConfiguration(radar, "VideoEncoder");
+        return new GetVideoEncoderConfigurationOptionsResponse
+        {
+            Options = inProfile ? [RadarMedia.VideoEncoderConfigurationOptions()] : [],
+        };
     }
 
     public GetStreamUriResponse GetStreamUri(GetStreamUriRequest request)
@@ -154,13 +159,15 @@ public sealed class RadarMedia2Handlers(OnvifRequestContext context)
     {
         RadarMedia.CheckMetadataConfiguration(request.ConfigurationToken);
         RadarMedia.CheckProfile(request.ProfileToken);
-        return new GetMetadataConfigurationOptionsResponse { Options = RadarMedia.MetadataConfigurationOptions() };
+        var radar = Radar;
+        bool inProfile = string.IsNullOrEmpty(request.ProfileToken) || RadarMedia.HasConfiguration(radar, "Metadata");
+        return new GetMetadataConfigurationOptionsResponse { Options = inProfile ? RadarMedia.MetadataConfigurationOptions() : null };
     }
 
     public SetMetadataConfigurationResponse SetMetadataConfiguration(SetMetadataConfigurationRequest request)
     {
-        RadarMedia.ApplyMetadataSettings(context, request.Configuration);
-        MediaEvents.PublishConfigurationChanged(context, RadarMedia.MetadataConfigurationToken, "Metadata");
+        if (RadarMedia.ApplyMetadataSettings(context, request.Configuration))
+            MediaEvents.PublishConfigurationChanged(context, RadarMedia.MetadataConfigurationToken, "Metadata");
         return new SetMetadataConfigurationResponse();
     }
 
@@ -179,55 +186,67 @@ public sealed class RadarMedia2Handlers(OnvifRequestContext context)
     public AddConfigurationResponse AddConfiguration(AddConfigurationRequest request)
     {
         RequireProfile(request.ProfileToken);
-        var radar = Radar;
-        var configurations = RadarMedia.EffectiveConfigurations(radar).ToList();
-        foreach (var reference in request.Configuration ?? [])
-        {
-            if (reference == null) continue;
-            if (string.Equals(reference.Type, "All", StringComparison.OrdinalIgnoreCase)) continue;
-            string type = RequireType(reference.Type);
-            string expectedToken = RadarMedia.ConfigurationTokenOf(type)!;
-            if (!string.Equals(reference.Token, expectedToken, StringComparison.Ordinal))
-                throw OnvifFault.NoConfig(reference.Token ?? "");
-            if (!configurations.Contains(type, StringComparer.Ordinal)) configurations.Add(type);
-        }
         string? name = request.Name is { Length: > 0 } requested ? requested : null;
         if (name is { Length: > 64 }) throw OnvifFault.ConfigModify("The profile name must be at most 64 characters.");
-        var stored = RadarMedia.ProfileConfigurationTypes.Where(configurations.Contains).ToList();
-        var radarId = context.Radar.Id;
+        var references = request.Configuration ?? [];
+        bool changed = false;
         context.Store.Update(world =>
         {
-            var current = world.Radars.Single(r => r.Id == radarId);
-            current.ProfileConfigurations = stored;
-            if (name != null) current.ProfileName = name;
+            var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
+            var currentTypes = RadarMedia.EffectiveConfigurations(radar).ToList();
+            var configurations = currentTypes.ToList();
+            foreach (var reference in references)
+            {
+                if (reference == null) continue;
+                if (string.Equals(reference.Type, "All", StringComparison.OrdinalIgnoreCase)) continue;
+                string type = RequireType(reference.Type);
+                string expectedToken = RadarMedia.ConfigurationTokenOf(type)!;
+                if (!string.Equals(reference.Token, expectedToken, StringComparison.Ordinal))
+                    throw OnvifFault.NoConfig(reference.Token ?? "");
+                if (!configurations.Contains(type, StringComparer.Ordinal)) configurations.Add(type);
+            }
+            var stored = RadarMedia.ProfileConfigurationTypes.Where(configurations.Contains).ToList();
+            bool configsChanged = !stored.SequenceEqual(currentTypes, StringComparer.Ordinal);
+            bool nameChanged = name != null && !string.Equals(RadarMedia.EffectiveProfileName(radar), name, StringComparison.Ordinal);
+            changed = configsChanged || nameChanged;
+            if (configsChanged) radar.ProfileConfigurations = stored;
+            if (nameChanged) radar.ProfileName = name;
         });
-        MediaEvents.PublishProfileChanged(context, RadarMedia.ProfileToken);
+        if (changed) MediaEvents.PublishProfileChanged(context, RadarMedia.ProfileToken);
         return new AddConfigurationResponse();
     }
 
     public RemoveConfigurationResponse RemoveConfiguration(RemoveConfigurationRequest request)
     {
         RequireProfile(request.ProfileToken);
-        var radar = Radar;
-        var configurations = RadarMedia.EffectiveConfigurations(radar).ToList();
         var references = request.Configuration ?? [];
-        if (references.Any(reference => reference != null && string.Equals(reference.Type, "All", StringComparison.OrdinalIgnoreCase)))
+        bool changed = false;
+        context.Store.Update(world =>
         {
-            configurations.Clear();
-        }
-        else
-        {
-            foreach (var reference in references)
+            var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
+            var currentTypes = RadarMedia.EffectiveConfigurations(radar).ToList();
+            var configurations = currentTypes.ToList();
+            if (references.Any(reference => reference != null && string.Equals(reference.Type, "All", StringComparison.OrdinalIgnoreCase)))
             {
-                if (reference == null || string.IsNullOrEmpty(reference.Type)) continue;
-                string type = RequireType(reference.Type);
-                configurations.Remove(type);
+                configurations.Clear();
             }
-        }
-        var stored = RadarMedia.ProfileConfigurationTypes.Where(configurations.Contains).ToList();
-        var radarId = context.Radar.Id;
-        context.Store.Update(world => world.Radars.Single(r => r.Id == radarId).ProfileConfigurations = stored);
-        MediaEvents.PublishProfileChanged(context, RadarMedia.ProfileToken);
+            else
+            {
+                foreach (var reference in references)
+                {
+                    if (reference == null) continue;
+                    string type = RequireType(reference.Type);
+                    string expectedToken = RadarMedia.ConfigurationTokenOf(type)!;
+                    if (!string.Equals(reference.Token, expectedToken, StringComparison.Ordinal))
+                        throw OnvifFault.NoConfig(reference.Token ?? "");
+                    configurations.Remove(type);
+                }
+            }
+            var stored = RadarMedia.ProfileConfigurationTypes.Where(configurations.Contains).ToList();
+            changed = !stored.SequenceEqual(currentTypes, StringComparer.Ordinal);
+            if (changed) radar.ProfileConfigurations = stored;
+        });
+        if (changed) MediaEvents.PublishProfileChanged(context, RadarMedia.ProfileToken);
         return new RemoveConfigurationResponse();
     }
 

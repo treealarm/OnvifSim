@@ -146,6 +146,7 @@ public class RadarProfileMModelTests
             {
                 Name = "metadata alternate",
                 Analytics = false,
+                EventStreamingEnabled = true,
                 EventTopicExpression = EventExpression,
                 EventTopicDialect = EventDialect,
             },
@@ -164,6 +165,7 @@ public class RadarProfileMModelTests
         Assert.Equal(EventExpression, back.Metadata!.EventTopicExpression);
         Assert.Equal(EventDialect, back.Metadata.EventTopicDialect);
         Assert.False(back.Metadata.Analytics);
+        Assert.True(back.Metadata.EventStreamingEnabled);
         Assert.Equal(ModuleName, back.AnalyticsModuleName);
     }
 
@@ -177,6 +179,14 @@ public class RadarProfileMModelTests
             .ToList();
         Assert.Throws<InvalidWorldException>(() => Check(RadarWith(r => r.Scopes = tooMany)));
 
+        Check(RadarWith(r => r.Scopes = [CourtScope]));
+    }
+
+    [Fact]
+    public void ConfigurableScope_MustNotDuplicateAFixedScope()
+    {
+        Assert.Throws<InvalidWorldException>(() => Check(RadarWith(r => r.Scopes = ["onvif://www.onvif.org/type/analytics"])));
+        Assert.Throws<InvalidWorldException>(() => Check(RadarWith(r => r.Scopes = [DeviceIdentity.ProfileMScope])));
         Check(RadarWith(r => r.Scopes = [CourtScope]));
     }
 
@@ -211,6 +221,11 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
     private const string SecondModuleName = "groundtruth-2";
     private const string LocationScope = "onvif://www.onvif.org/location/hall";
     private const string SecondaryScope = "onvif://www.onvif.org/name/alias";
+    private const string AnalyticsScope = "onvif://www.onvif.org/type/analytics";
+    private const string VideoSourceType = "VideoSource";
+    private const string VideoEncoderType = "VideoEncoder";
+    private const string AnalyticsType = "Analytics";
+    private const string MetadataType = "Metadata";
     private const int MaxScopes = DeviceIdentity.MaxConfigurableScopes;
 
     private WorldStore Store => factory.Services.GetRequiredService<WorldStore>();
@@ -224,7 +239,8 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
     {
         var initial = await ScopesAsync();
         Assert.All(initial.items.Where(item => item.definition == "Fixed"), item => Assert.Equal("Fixed", item.definition));
-        Assert.Contains(initial.items, item => item.scope == DeviceIdentity.ProfileMScope && item.definition == "Fixed");
+        Assert.Contains(initial.items, item => item.scope == AnalyticsScope && item.definition == "Fixed");
+        Assert.DoesNotContain(initial.items, item => item.scope == DeviceIdentity.ProfileMScope);
         Assert.Contains(initial.items, item => item.scope == RadarProfileMSupport.DefaultLocationScope && item.definition == "Configurable");
 
         await PostXmlAsync(Device("AddScopes", $"<ScopeItem>{LocationScope}</ScopeItem><ScopeItem>{SecondaryScope}</ScopeItem>"));
@@ -235,7 +251,7 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
             DeviceIdentity.ConfigurableScopes(Store.Current.Radars.Single()));
 
         var fixedRemoval = await RadarOnvifTest.PostAsync(factory, RadarId,
-            Device("RemoveScopes", $"<ScopeItem>{DeviceIdentity.ProfileMScope}</ScopeItem>"));
+            Device("RemoveScopes", $"<ScopeItem>{AnalyticsScope}</ScopeItem>"));
         Assert.Equal(HttpStatusCode.BadRequest, fixedRemoval.StatusCode);
         Assert.Equal(["OperationProhibited", "FixedScope"], await RadarProfileMSupport.SubcodesAsync(fixedRemoval));
 
@@ -251,7 +267,7 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         var replaced = await ScopesAsync();
         Assert.Contains(replaced.items, item => item.scope == SecondaryScope && item.definition == "Configurable");
         Assert.DoesNotContain(replaced.items, item => item.scope == RadarProfileMSupport.DefaultLocationScope);
-        Assert.Contains(replaced.items, item => item.scope == DeviceIdentity.ProfileMScope && item.definition == "Fixed");
+        Assert.Contains(replaced.items, item => item.scope == AnalyticsScope && item.definition == "Fixed");
 
         var invalid = await RadarOnvifTest.PostAsync(factory, RadarId, Device("SetScopes", "<Scopes>not a uri</Scopes>"));
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -262,6 +278,25 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         var tooManyResponse = await RadarOnvifTest.PostAsync(factory, RadarId, Device("SetScopes", tooMany));
         Assert.Equal(HttpStatusCode.InternalServerError, tooManyResponse.StatusCode);
         Assert.Contains("TooManyScopes", await RadarProfileMSupport.SubcodesAsync(tooManyResponse));
+    }
+
+    [Fact]
+    public async Task ProfileMScope_IsAdvertisedOnlyWhenTheRadarHasUsers()
+    {
+        Assert.DoesNotContain((await ScopesAsync()).items, item => item.scope == DeviceIdentity.ProfileMScope);
+
+        Store.Update(w => w.Radars.Single(r => r.Id == RadarId).Users =
+            [new UserModel { Username = RadarOnvifTest.RadarUser, Password = RadarOnvifTest.RadarPassword }]);
+        try
+        {
+            string token = RadarOnvifTest.UsernameToken(RadarOnvifTest.RadarUser, RadarOnvifTest.RadarPassword, DateTime.UtcNow);
+            var scopes = await ScopesAsync(token);
+            Assert.Contains(scopes.items, item => item.scope == DeviceIdentity.ProfileMScope && item.definition == "Fixed");
+        }
+        finally
+        {
+            Store.Update(w => w.Radars.Single(r => r.Id == RadarId).Users = []);
+        }
     }
 
     [Fact]
@@ -293,6 +328,7 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
     [Fact]
     public async Task MediaEvents_ReachAFilteredPullPoint()
     {
+        await PostMedia2(RemoveConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
         var profileAddress = await RadarProfileMSupport.SubscribeAsync(factory, RadarProfileMSupport.ProfileChangedTopic);
         try
         {
@@ -339,6 +375,7 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         var otherAddress = await RadarProfileMSupport.SubscribeAsync(factory, RadarProfileMSupport.ConfigurationChangedTopic);
         try
         {
+            await PostMedia2(RemoveConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
             await PostMedia2(AddConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
             Assert.Empty(await RadarProfileMSupport.PullAsync(otherAddress, timeout: "PT1S"));
         }
@@ -370,7 +407,7 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         Assert.NotNull(RadarOnvifTest.ByLocalName(restored, "Analytics"));
         Assert.NotNull(RadarOnvifTest.ByLocalName(restored, "Metadata"));
 
-        await PostMedia2(RemoveConfigurationBody(("Metadata", null)));
+        await PostMedia2(RemoveConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
         var withoutMetadata = await GetProfilesAsync();
         Assert.Null(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(withoutMetadata), "Metadata").FirstOrDefault());
         var metadataConfigs = await RadarOnvifTest.PostXmlAsync(factory, RadarId,
@@ -399,7 +436,8 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         Assert.Equal(HttpStatusCode.BadRequest, unknownType.StatusCode);
         Assert.Contains("InvalidArgVal", await RadarProfileMSupport.SubcodesAsync(unknownType));
 
-        await PostMedia2(RemoveConfigurationBody(("Analytics", null), ("Analytics", null)));
+        await PostMedia2(RemoveConfigurationBody(
+            ("Analytics", RadarProfileMSupport.AnalyticsConfigToken), ("Analytics", RadarProfileMSupport.AnalyticsConfigToken)));
         Assert.Null(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(await GetProfilesAsync()), "Analytics")
             .FirstOrDefault(e => e.Attribute("token") != null));
         await PostMedia2(AddConfigurationBody(("Analytics", RadarProfileMSupport.AnalyticsConfigToken)));
@@ -555,10 +593,295 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         }
     }
 
-    private async Task<(List<(string scope, string definition)> items, XDocument document)> ScopesAsync()
+    [Fact]
+    public async Task ProfileComposition_ControlsTheTracksTheOptionsAndTheGroundTruth()
+    {
+        int rtspPort = factory.Services.GetRequiredService<RtspServer>().Port;
+
+        var initial = await DescribeAsync();
+        Assert.Contains(RadarTestSupport.VideoTrack, initial.Body, StringComparison.Ordinal);
+        Assert.Contains(RadarTestSupport.MetadataTrack, initial.Body, StringComparison.Ordinal);
+
+        await PostMedia2(RemoveConfigurationBody((MetadataType, RadarProfileMSupport.MetadataConfigToken)));
+        var withoutMetadata = await DescribeAsync();
+        Assert.DoesNotContain(RadarTestSupport.MetadataTrack, withoutMetadata.Body, StringComparison.Ordinal);
+        Assert.Contains(RadarTestSupport.VideoTrack, withoutMetadata.Body, StringComparison.Ordinal);
+        var metadataOptions = await PostMedia2Raw(
+            $"<GetMetadataConfigurationOptions><ProfileToken>{RadarProfileMSupport.ProfileToken}</ProfileToken></GetMetadataConfigurationOptions>");
+        Assert.Empty(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(metadataOptions), "Options"));
+        await PostMedia2(AddConfigurationBody((MetadataType, RadarProfileMSupport.MetadataConfigToken)));
+        Assert.Contains(RadarTestSupport.MetadataTrack, (await DescribeAsync()).Body, StringComparison.Ordinal);
+
+        await PostMedia2(RemoveConfigurationBody((VideoEncoderType, RadarProfileMSupport.VideoEncoderToken)));
+        var withoutVideo = await DescribeAsync();
+        Assert.DoesNotContain(RadarTestSupport.VideoTrack, withoutVideo.Body, StringComparison.Ordinal);
+        Assert.Contains(RadarTestSupport.MetadataTrack, withoutVideo.Body, StringComparison.Ordinal);
+        var encoderOptions = await PostMedia2Raw(
+            $"<GetVideoEncoderConfigurationOptions><ProfileToken>{RadarProfileMSupport.ProfileToken}</ProfileToken></GetVideoEncoderConfigurationOptions>");
+        Assert.Empty(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(encoderOptions), "Options"));
+        await PostMedia2(AddConfigurationBody((VideoEncoderType, RadarProfileMSupport.VideoEncoderToken)));
+        Assert.Contains(RadarTestSupport.VideoTrack, (await DescribeAsync()).Body, StringComparison.Ordinal);
+
+        await PostMedia2(RemoveConfigurationBody((AnalyticsType, RadarProfileMSupport.AnalyticsConfigToken)));
+        try
+        {
+            await using var raw = await PlayMetadataTrackAsync();
+            var pending = raw.ReadPacketAsync();
+            await Task.Delay(500);
+            Assert.False(pending.IsCompleted);
+        }
+        finally
+        {
+            await PostMedia2(AddConfigurationBody((AnalyticsType, RadarProfileMSupport.AnalyticsConfigToken)));
+        }
+        await using var restored = await RadarTestSupport.MetadataClient.PlayAsync(rtspPort, RadarId);
+        Assert.NotEmpty(restored.Document);
+    }
+
+    [Fact]
+    public async Task RemoveConfiguration_ChecksTypeAndTokenAndIgnoresAbsentConfigurations()
+    {
+        var wrongToken = await RadarOnvifTest.PostAsync(factory, RadarId,
+            Media2(RemoveConfigurationBody((MetadataType, RadarProfileMSupport.VideoEncoderToken))),
+            path: RadarProfileMSupport.Media2Path);
+        Assert.Equal(HttpStatusCode.BadRequest, wrongToken.StatusCode);
+        Assert.Equal(["InvalidArgVal", "NoConfig"], await RadarProfileMSupport.SubcodesAsync(wrongToken));
+        Assert.NotNull(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(await GetProfilesAsync()), "Metadata").FirstOrDefault());
+
+        var unknownType = await RadarOnvifTest.PostAsync(factory, RadarId,
+            Media2(RemoveConfigurationBody(("AudioSource", "AudioSourceConfig_1"))),
+            path: RadarProfileMSupport.Media2Path);
+        Assert.Equal(HttpStatusCode.BadRequest, unknownType.StatusCode);
+        Assert.Contains("InvalidArgVal", await RadarProfileMSupport.SubcodesAsync(unknownType));
+
+        await PostMedia2(RemoveConfigurationBody((MetadataType, RadarProfileMSupport.MetadataConfigToken)));
+        Assert.Null(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(await GetProfilesAsync()), "Metadata").FirstOrDefault());
+        // Removing an already absent configuration is ignored.
+        await PostMedia2(RemoveConfigurationBody((MetadataType, RadarProfileMSupport.MetadataConfigToken)));
+
+        await PostMedia2(RemoveConfigurationBody(("All", null)));
+        Assert.Empty(RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(await GetProfilesAsync()), "Configurations"));
+        await PostMedia2(AddConfigurationBody(
+            ("VideoSource", RadarProfileMSupport.VideoSourceConfigToken),
+            ("VideoEncoder", RadarProfileMSupport.VideoEncoderToken),
+            ("Analytics", RadarProfileMSupport.AnalyticsConfigToken),
+            ("Metadata", RadarProfileMSupport.MetadataConfigToken)));
+    }
+
+    [Fact]
+    public async Task ConcurrentAddScopes_KeepsBothScopes()
+    {
+        const string firstScope = "onvif://www.onvif.org/location/first";
+        const string secondScope = "onvif://www.onvif.org/location/second";
+        var first = RadarOnvifTest.PostAsync(factory, RadarId,
+            Device("AddScopes", $"<ScopeItem>{firstScope}</ScopeItem>"));
+        var second = RadarOnvifTest.PostAsync(factory, RadarId,
+            Device("AddScopes", $"<ScopeItem>{secondScope}</ScopeItem>"));
+        var responses = await Task.WhenAll(first, second);
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        var scopes = DeviceIdentity.ConfigurableScopes(Store.Current.Radars.Single(r => r.Id == RadarId));
+        Assert.Contains(firstScope, scopes);
+        Assert.Contains(secondScope, scopes);
+    }
+
+    [Fact]
+    public async Task ConcurrentAddConfigurations_KeepsBothConfigurations()
+    {
+        await PostMedia2(RemoveConfigurationBody(("All", null)));
+        var first = PostMedia2(AddConfigurationBody((VideoSourceType, RadarProfileMSupport.VideoSourceConfigToken)));
+        var second = PostMedia2(AddConfigurationBody((MetadataType, RadarProfileMSupport.MetadataConfigToken)));
+        await Task.WhenAll(first, second);
+        var configurations = RadarOnvifTest.AllByLocalName(RadarOnvifTest.ResponseBody(await GetProfilesAsync()), "Configurations").Single();
+        Assert.NotNull(RadarOnvifTest.ByLocalName(configurations, VideoSourceType));
+        Assert.NotNull(RadarOnvifTest.ByLocalName(configurations, MetadataType));
+    }
+
+    [Fact]
+    public async Task ConcurrentCreateAnalyticsModules_LetsOnlyOneModuleWin()
+    {
+        const string firstModule = "groundtruth-first";
+        const string secondModule = "groundtruth-second";
+        var first = RadarOnvifTest.PostAsync(factory, RadarId, Analytics(CreateModuleBody(firstModule, RadarProfileMSupport.GroundTruthType)));
+        var second = RadarOnvifTest.PostAsync(factory, RadarId, Analytics(CreateModuleBody(secondModule, RadarProfileMSupport.GroundTruthType)));
+        var responses = await Task.WhenAll(first, second);
+        Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.OK));
+        var failed = Assert.Single(responses, response => response.StatusCode != HttpStatusCode.OK);
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        Assert.Equal(["Action", "TooManyModules"], await RadarProfileMSupport.SubcodesAsync(failed));
+        var stored = Store.Current.Radars.Single(r => r.Id == RadarId).AnalyticsModuleName;
+        Assert.Contains(stored, new[] { firstModule, secondModule });
+    }
+
+    [Fact]
+    public async Task MetadataEvents_UnfilteredReachTheMetadataTrack()
+    {
+        const string ProfileChanged = "Media/ProfileChanged";
+        const string ConfigurationChanged = "Media/ConfigurationChanged";
+        await PostMedia2(SetMetadataBody(analytics: false, name: MetadataName, eventsPresent: true));
+        var metadata = await GetMetadataAsync();
+        var events = RadarOnvifTest.AllByLocalName(metadata, "Events").SingleOrDefault();
+        Assert.NotNull(events);
+        Assert.Null(RadarOnvifTest.AllByLocalName(events!, "TopicExpression").FirstOrDefault());
+
+        await using var client = await PlayMetadataTrackAsync();
+        await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+        var (_, configurationTopic) = await ReadMetadataEventAsync(client);
+        Assert.EndsWith(ConfigurationChanged, configurationTopic, StringComparison.Ordinal);
+        await PostMedia2($"<AddConfiguration><ProfileToken>{RadarProfileMSupport.ProfileToken}</ProfileToken>" +
+                         $"<Name>{ChangedProfileName}</Name></AddConfiguration>");
+        var (_, profileTopic) = await ReadMetadataEventAsync(client);
+        Assert.EndsWith(ProfileChanged, profileTopic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MetadataEvents_FilterSelectsTopicsAndAnalyticsOffDoesNotSuppressThem()
+    {
+        const string ProfileChanged = "Media/ProfileChanged";
+        await PostMedia2(SetMetadataBody(analytics: false, name: MetadataName, eventExpression: RadarProfileMSupport.ProfileChangedTopic));
+
+        await using (var silent = await PlayMetadataTrackAsync())
+        {
+            await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await silent.ReadPacketAsync().WaitAsync(TimeSpan.FromMilliseconds(500)));
+        }
+
+        await using var listening = await PlayMetadataTrackAsync();
+        await PostMedia2($"<AddConfiguration><ProfileToken>{RadarProfileMSupport.ProfileToken}</ProfileToken>" +
+                         $"<Name>{ChangedProfileName}</Name></AddConfiguration>");
+        var (_, topic) = await ReadMetadataEventAsync(listening);
+        Assert.EndsWith(ProfileChanged, topic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MetadataEvents_AbsentEventsSendNoNotifications()
+    {
+        await PostMedia2(SetMetadataBody(analytics: false, name: MetadataName));
+        await using var client = await PlayMetadataTrackAsync();
+        await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+        await Assert.ThrowsAsync<TimeoutException>(async () =>
+            await client.ReadPacketAsync().WaitAsync(TimeSpan.FromMilliseconds(500)));
+    }
+
+    [Fact]
+    public async Task NoOpChanges_RaiseNoMediaEvents()
+    {
+        await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+        var address = await RadarProfileMSupport.SubscribeAsync(factory);
+        try
+        {
+            // Adding a configuration already in the profile changes nothing.
+            await PostMedia2(AddConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
+            Assert.Empty(await RadarProfileMSupport.PullAsync(address, timeout: "PT1S"));
+
+            // Writing back the same metadata settings changes nothing.
+            await PostMedia2(SetMetadataBody(analytics: true, name: MetadataName));
+            Assert.Empty(await RadarProfileMSupport.PullAsync(address, timeout: "PT1S"));
+
+            // Modify has nothing to change in the parameterless module.
+            await PostAnalytics(ModifyModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+            Assert.Empty(await RadarProfileMSupport.PullAsync(address, timeout: "PT1S"));
+
+            await PostMedia2(RemoveConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
+            Assert.Single(await RadarProfileMSupport.PullAsync(address));
+            await PostMedia2(RemoveConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
+            Assert.Empty(await RadarProfileMSupport.PullAsync(address, timeout: "PT1S"));
+        }
+        finally
+        {
+            await RadarProfileMSupport.UnsubscribeAsync(address);
+            await PostMedia2(AddConfigurationBody(("Metadata", RadarProfileMSupport.MetadataConfigToken)));
+        }
+    }
+
+    [Fact]
+    public async Task AnalyticsModules_RejectMissingTypeAndParameters()
+    {
+        string missingType =
+            $"<CreateAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:tt=\"{RadarOnvifTest.SchemaNamespace}\">" +
+            $"<ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken>" +
+            "<AnalyticsModule Name=\"no-type\"><tt:Parameters /></AnalyticsModule></CreateAnalyticsModules>";
+        var noType = await PostAnalyticsRaw(missingType);
+        Assert.Equal(HttpStatusCode.BadRequest, noType.StatusCode);
+        Assert.Equal(["InvalidArgVal", "InvalidModule"], await RadarProfileMSupport.SubcodesAsync(noType));
+
+        var noParameters = await PostAnalyticsRaw(CreateModuleBodyNoParameters(SecondModuleName, RadarProfileMSupport.GroundTruthType));
+        Assert.Equal(HttpStatusCode.BadRequest, noParameters.StatusCode);
+        Assert.Equal(["InvalidArgVal", "InvalidModule"], await RadarProfileMSupport.SubcodesAsync(noParameters));
+
+        await PostAnalytics(CreateModuleBody(ModuleName, RadarProfileMSupport.GroundTruthType));
+        var modifyNoType = await PostAnalyticsRaw(
+            $"<ModifyAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:tt=\"{RadarOnvifTest.SchemaNamespace}\">" +
+            $"<ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken>" +
+            $"<AnalyticsModule Name=\"{ModuleName}\"><tt:Parameters /></AnalyticsModule></ModifyAnalyticsModules>");
+        Assert.Equal(HttpStatusCode.BadRequest, modifyNoType.StatusCode);
+        Assert.Equal(["InvalidArgVal", "InvalidModule"], await RadarProfileMSupport.SubcodesAsync(modifyNoType));
+        var modifyNoParameters = await PostAnalyticsRaw(
+            $"<ModifyAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:ons=\"{RadarOnvifTest.ExtensionNamespace}\">" +
+            $"<ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken>" +
+            $"<AnalyticsModule Name=\"{ModuleName}\" Type=\"{RadarProfileMSupport.GroundTruthType}\" /></ModifyAnalyticsModules>");
+        Assert.Equal(HttpStatusCode.BadRequest, modifyNoParameters.StatusCode);
+        Assert.Equal(["InvalidArgVal", "InvalidModule"], await RadarProfileMSupport.SubcodesAsync(modifyNoParameters));
+    }
+
+    private static string CreateModuleBodyNoParameters(string name, string type) =>
+        $"<CreateAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:ons=\"{RadarOnvifTest.ExtensionNamespace}\">" +
+        $"<ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken>" +
+        $"<AnalyticsModule Name=\"{name}\" Type=\"{type}\" /></CreateAnalyticsModules>";
+
+    private async Task<RtspTestResponse> DescribeAsync()
+    {
+        int rtspPort = factory.Services.GetRequiredService<RtspServer>().Port;
+        await using var client = await RtspTestClient.ConnectAsync(rtspPort);
+        return await client.RequestAsync("DESCRIBE", RtspTestClient.Url(rtspPort, RadarId));
+    }
+
+    private sealed class MetadataTrackConnection(RtspTestClient client) : IAsyncDisposable
+    {
+        private readonly RadarTestSupport.InterleavedFrames _frames = new(client);
+        public Task<List<byte[]>> ReadFrameAsync() => _frames.ReadFrameAsync(0);
+        public Task<(int Channel, byte[] Data)> ReadPacketAsync() => client.ReadPacketAsync();
+        public ValueTask DisposeAsync() => client.DisposeAsync();
+    }
+
+    private async Task<MetadataTrackConnection> PlayMetadataTrackAsync()
+    {
+        int rtspPort = factory.Services.GetRequiredService<RtspServer>().Port;
+        var client = await RtspTestClient.ConnectAsync(rtspPort);
+        string url = RtspTestClient.Url(rtspPort, RadarId);
+        var setup = await client.RequestAsync("SETUP", $"{url}/{RadarTestSupport.MetadataTrack}",
+            ("Transport", "RTP/AVP/TCP;unicast;interleaved=0-1"));
+        Assert.Equal(200, setup.Status);
+        Assert.Equal(200, (await client.RequestAsync("PLAY", url, ("Session", setup.SessionId!))).Status);
+        return new MetadataTrackConnection(client);
+    }
+
+    private static async Task<(XDocument Document, string Topic)> ReadMetadataEventAsync(MetadataTrackConnection client)
+    {
+        using var timeout = new CancellationTokenSource(RadarTestSupport.WaitTimeout);
+        while (true)
+        {
+            var packets = await client.ReadFrameAsync().WaitAsync(timeout.Token);
+            var document = RadarTestSupport.ParseMetadata(packets);
+            var topic = document.Descendants().FirstOrDefault(e => e.Name.LocalName == "Topic")?.Value.Trim();
+            if (topic == null) continue;
+            RadarTestSupport.ValidateAgainstSchema(RadarTestSupport.PacketXml(packets));
+            return (document, topic);
+        }
+    }
+
+    private async Task<XDocument> PostMedia2Raw(string body)
+    {
+        var response = await RadarOnvifTest.PostAsync(factory, RadarId,
+            WithNamespace(body, RadarOnvifTest.Media2Namespace), path: RadarProfileMSupport.Media2Path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return XDocument.Parse(await response.Content.ReadAsStringAsync());
+    }
+
+    private async Task<(List<(string scope, string definition)> items, XDocument document)> ScopesAsync(string? security = null)
     {
         var document = await RadarOnvifTest.PostXmlAsync(factory, RadarId,
-            $"<GetScopes xmlns=\"{RadarOnvifTest.DeviceNamespace}\"/>");
+            $"<GetScopes xmlns=\"{RadarOnvifTest.DeviceNamespace}\"/>", security);
         var items = RadarOnvifTest.ResponseBody(document).Descendants()
             .Where(e => e.Name.LocalName == "ScopeItem")
             .Select(e => (scope: e.Value, definition: e.Parent!.Elements().Single(c => c.Name.LocalName == "ScopeDef").Value))
@@ -605,15 +928,17 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
 
     private static string RemoveConfigurationBody(params (string Type, string? Token)[] configurations)
     {
-        string items = string.Concat(configurations.Select(c => $"<Configuration><Type>{c.Type}</Type></Configuration>"));
+        string items = string.Concat(configurations.Select(c => c.Token is null
+            ? $"<Configuration><Type>{c.Type}</Type></Configuration>"
+            : $"<Configuration><Type>{c.Type}</Type><Token>{c.Token}</Token></Configuration>"));
         return $"<RemoveConfiguration><ProfileToken>{RadarProfileMSupport.ProfileToken}</ProfileToken>{items}</RemoveConfiguration>";
     }
 
-    private static string SetMetadataBody(bool analytics, string? name = null, string? eventExpression = null)
+    private static string SetMetadataBody(bool analytics, string? name = null, string? eventExpression = null, bool eventsPresent = false)
     {
-        string events = eventExpression == null
-            ? ""
-            : $"<tt:Events><tt:Filter><wsnt:TopicExpression Dialect=\"{RadarProfileMSupport.ConcreteSetDialect}\">{eventExpression}</wsnt:TopicExpression></tt:Filter></tt:Events>";
+        string events = eventExpression != null
+            ? $"<tt:Events><tt:Filter><wsnt:TopicExpression Dialect=\"{RadarProfileMSupport.ConcreteSetDialect}\">{eventExpression}</wsnt:TopicExpression></tt:Filter></tt:Events>"
+            : eventsPresent ? "<tt:Events/>" : "";
         string nameXml = name == null ? "" : $"<tt:Name>{name}</tt:Name>";
         return $"<SetMetadataConfiguration xmlns:tt=\"{RadarOnvifTest.SchemaNamespace}\" " +
                $"xmlns:wsnt=\"http://docs.oasis-open.org/wsn/b-2\"><Configuration token=\"{RadarProfileMSupport.MetadataConfigToken}\">" +
@@ -634,14 +959,16 @@ public class RadarProfileMOnvifTests(SimFactory factory) : IClassFixture<SimFact
         $"<Type>{type}</Type><ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken></GetAnalyticsModuleOptions>";
 
     private static string CreateModuleBody(string name, string type, string extraNamespaces = "") =>
-        $"<CreateAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:ons=\"{RadarOnvifTest.ExtensionNamespace}\" {extraNamespaces}>" +
+        $"<CreateAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:ons=\"{RadarOnvifTest.ExtensionNamespace}\" " +
+        $"xmlns:tt=\"{RadarOnvifTest.SchemaNamespace}\" {extraNamespaces}>" +
         $"<ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken>" +
-        $"<AnalyticsModule Name=\"{name}\" Type=\"{type}\" /></CreateAnalyticsModules>";
+        $"<AnalyticsModule Name=\"{name}\" Type=\"{type}\"><tt:Parameters /></AnalyticsModule></CreateAnalyticsModules>";
 
     private static string ModifyModuleBody(string name, string type, string extraNamespaces = "") =>
-        $"<ModifyAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:ons=\"{RadarOnvifTest.ExtensionNamespace}\" {extraNamespaces}>" +
+        $"<ModifyAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\" xmlns:ons=\"{RadarOnvifTest.ExtensionNamespace}\" " +
+        $"xmlns:tt=\"{RadarOnvifTest.SchemaNamespace}\" {extraNamespaces}>" +
         $"<ConfigurationToken>{RadarProfileMSupport.AnalyticsConfigToken}</ConfigurationToken>" +
-        $"<AnalyticsModule Name=\"{name}\" Type=\"{type}\" /></ModifyAnalyticsModules>";
+        $"<AnalyticsModule Name=\"{name}\" Type=\"{type}\"><tt:Parameters /></AnalyticsModule></ModifyAnalyticsModules>";
 
     private static string DeleteModuleBody(string name) =>
         $"<DeleteAnalyticsModules xmlns=\"{RadarOnvifTest.AnalyticsNamespace}\">" +
@@ -715,9 +1042,20 @@ public class RadarProfileMDiscoveryTests(RadarDiscoverySimFactory factory) : ICl
     private const string CourtScope = "onvif://www.onvif.org/location/court";
 
     [Fact]
-    public async Task ProbeByProfileMScope_FindsTheRadar()
+    public async Task ProbeByProfileMScope_FindsTheRadarOnlyWithUsers()
     {
-        Assert.NotEmpty(await ProbeMatchesAsync(DeviceIdentity.ProfileMScope));
+        Assert.Empty(await ProbeMatchesAsync(DeviceIdentity.ProfileMScope));
+
+        factory.Services.GetRequiredService<WorldStore>().Update(w => w.Radars.Single(r => r.Id == RadarId).Users =
+            [new UserModel { Username = RadarOnvifTest.RadarUser, Password = RadarOnvifTest.RadarPassword }]);
+        try
+        {
+            Assert.NotEmpty(await ProbeMatchesAsync(DeviceIdentity.ProfileMScope));
+        }
+        finally
+        {
+            await RadarProfileMSupport.ResetRadarAsync(factory);
+        }
     }
 
     [Fact]

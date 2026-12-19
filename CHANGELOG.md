@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Profile M review fixes.** The radar's RTSP stream now follows the Media2 profile's configuration
+  set: removing `Metadata` or `VideoEncoder` drops the corresponding track, removing `Analytics`
+  stops ground-truth documents, and restoring them brings the tracks back. `Metadata_1`'s `Events`
+  presence is now distinct from an absent element (all events vs none), its topic filter is applied,
+  and events are delivered in the metadata stream as `tt:Event` documents even while analytics is
+  off. `SystemReboot`, device removal and listener moves close the device's HTTP tunnels before
+  Kestrel stops; tunnel creation is atomic (one GET per tunnel, a second GET gets 409), unpaired
+  tunnels expire, malformed POSTs close the tunnel, and a client that waits for the POST response
+  before sending its body gets an early `200`. `RemoveConfiguration` checks the token per
+  configuration type; read-modify-write ONVIF operations run inside one `WorldStore.Update`;
+  analytics modules require `Type` and `Parameters`; no-op changes raise no Media events; and
+  `GetVideoEncoderConfigurationOptions`/`GetMetadataConfigurationOptions` filter by the profile's
+  configurations. HTTPS uses a configurable PFX (`--https-certificate`) or an ephemeral certificate
+  whose SANs cover the local address the client connected to; an open radar without users no longer
+  advertises `Profile/M`; and world validation rejects configurable scopes that duplicate fixed
+  ones.
 - **Aircraft: fixed-wing aircraft and quadcopters fly 3D routes.** A world may hold `aircraft` with a
   kind (`fixedWing` or `quadcopter`), a route of points whose Y is absolute altitude in world metres,
   speed, loop/reverse, dimensions, paint and `detectable`. A one-point route hovers (a quadcopter) or
@@ -44,19 +60,20 @@
   heartbeat otherwise; `SetSynchronizationPoint` sends a full document to all subscribers of the
   session at once. A camera's metadata objects also now carry `UUID` (the world id).
 - **The radar is an ONVIF Profile M device.** Own ONVIF listener after the cameras, WS-Discovery
-  (`Types` `dn:NetworkVideoTransmitter tds:Device`, scopes `Profile/M`, `type/analytics`,
-  hardware, name, location — no `Network_Video_Transmitter`), Device, Media2 (the “Radar View”
-  profile) and Analytics (`GetSupportedMetadata` with vendor type `ons:GroundTruth` and a
-  deterministic sample frame), Event services, and camera-style authentication. It advertises
-  `onvif://www.onvif.org/Profile/M` and implements the Profile M mandatory set: configurable
+  (`Types` `dn:NetworkVideoTransmitter tds:Device`, scopes `type/analytics`, hardware, name, location
+  and `Profile/M` when it has users — no `Network_Video_Transmitter`), Device, Media2 (the “Radar
+  View” profile) and Analytics (`GetSupportedMetadata` with vendor type `ons:GroundTruth` and a
+  deterministic sample frame), Event services, and camera-style authentication. With at least one
+  user it advertises `onvif://www.onvif.org/Profile/M` and implements the Profile M mandatory set: configurable
   scopes and `GetDiscoveryMode`/`SetDiscoveryMode`, `SystemReboot` as a controlled restart of the
   virtual radar, `AddConfiguration`/`RemoveConfiguration` for the profile's configurations,
   metadata configuration `Set` with its name, analytics flag and event filter, analytics module
   management for the non-fixed `ons:GroundTruth` module, pull-point events
   `tns1:Media/ProfileChanged` and `tns1:Media/ConfigurationChanged`, and an RTSP-over-HTTP tunnel
   on the ONVIF port (base64 POST, raw GET; `RtspOverHttp` in `GetStreamUri`), serving both HTTP and
-  HTTPS (TLS is detected per connection and uses an ephemeral self-signed certificate). Open mode
-  with no users remains a documented simulator relaxation.
+  HTTPS (TLS is detected per connection; a configurable PFX or an ephemeral self-signed certificate
+  with SANs for the connected address). An open radar with no users does not advertise `Profile/M`
+  and remains a documented simulator relaxation.
 - **The editor has an About box.** Its button in the header shows the version, the commit the build
   came from and the date the binary was built. The build date is stamped into the assembly when the
   sources change, so an incremental build with nothing to compile keeps the date of the binary it

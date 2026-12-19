@@ -73,22 +73,28 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
         RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
         var modules = request.AnalyticsModule ?? [];
         if (modules.Length > 1) throw OnvifFault.TooManyModules(1);
-        var current = context.CurrentRadar.AnalyticsModuleName;
-        string? added = null;
-        foreach (var module in modules)
+        bool changed = false;
+        context.Store.Update(world =>
         {
-            if (module == null) continue;
-            string name = CheckModuleName(module.Name);
-            CheckModuleType(module.Type, isModify: false, name);
-            RadarMedia.CheckNoParameters(module.Parameters, name);
-            if (!string.IsNullOrEmpty(current) && string.Equals(current, name, StringComparison.Ordinal))
-                throw OnvifFault.NameAlreadyExistent(name);
-            if (!string.IsNullOrEmpty(current) || added != null) throw OnvifFault.TooManyModules(1);
-            added = name;
-        }
-        if (added == null) return new AnalyticsContract.CreateAnalyticsModulesResponse();
-        Update(added);
-        MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
+            var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
+            var current = radar.AnalyticsModuleName;
+            string? added = null;
+            foreach (var module in modules)
+            {
+                if (module == null) continue;
+                string name = CheckModuleName(module.Name);
+                CheckModuleType(module.Type, isModify: false, name);
+                RadarMedia.CheckNoParameters(module.Parameters, name);
+                if (!string.IsNullOrEmpty(current) && string.Equals(current, name, StringComparison.Ordinal))
+                    throw OnvifFault.NameAlreadyExistent(name);
+                if (!string.IsNullOrEmpty(current) || added != null) throw OnvifFault.TooManyModules(1);
+                added = name;
+            }
+            if (added == null) return;
+            radar.AnalyticsModuleName = added;
+            changed = true;
+        });
+        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
         return new AnalyticsContract.CreateAnalyticsModulesResponse();
     }
 
@@ -96,34 +102,39 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
     {
         RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
         var current = context.CurrentRadar.AnalyticsModuleName;
-        bool changed = false;
         foreach (var module in request.AnalyticsModule ?? [])
         {
             if (module == null) continue;
             string name = CheckModuleName(module.Name);
             if (string.IsNullOrEmpty(current) || !string.Equals(current, name, StringComparison.Ordinal))
                 throw OnvifFault.NameNotExistent(name);
-            if (module.Type != null) CheckModuleType(module.Type, isModify: true, name);
+            CheckModuleType(module.Type, isModify: true, name);
             RadarMedia.CheckNoParameters(module.Parameters, name);
-            changed = true;
         }
-        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
+        // The module has no modifiable parameters, so a successful Modify changes nothing and raises
+        // no ConfigurationChanged.
         return new AnalyticsContract.ModifyAnalyticsModulesResponse();
     }
 
     public AnalyticsContract.DeleteAnalyticsModulesResponse DeleteAnalyticsModules(AnalyticsContract.DeleteAnalyticsModulesRequest request)
     {
         RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
-        var current = context.CurrentRadar.AnalyticsModuleName;
         var names = request.AnalyticsModuleName ?? [];
-        foreach (var name in names)
-        {
-            if (string.IsNullOrEmpty(current) || !string.Equals(current, name, StringComparison.Ordinal))
-                throw OnvifFault.NameNotExistent(name ?? "");
-        }
         if (names.Length == 0) return new AnalyticsContract.DeleteAnalyticsModulesResponse();
-        Update(null);
-        MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
+        bool changed = false;
+        context.Store.Update(world =>
+        {
+            var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
+            var current = radar.AnalyticsModuleName;
+            foreach (var name in names)
+            {
+                if (string.IsNullOrEmpty(current) || !string.Equals(current, name, StringComparison.Ordinal))
+                    throw OnvifFault.NameNotExistent(name ?? "");
+            }
+            radar.AnalyticsModuleName = null;
+            changed = true;
+        });
+        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
         return new AnalyticsContract.DeleteAnalyticsModulesResponse();
     }
 
@@ -151,7 +162,8 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
 
     private static void CheckModuleType(XmlQualifiedName? type, bool isModify, string name)
     {
-        if (type == null || type == GroundTruthType) return;
+        if (type == null) throw OnvifFault.InvalidModule($"Analytics module '{name}' must declare a Type.");
+        if (type == GroundTruthType) return;
         if (isModify) throw OnvifFault.TypeChangeProhibited(name);
         throw OnvifFault.InvalidModule($"The radar supports only analytics module type '{GroundTruthType}'.");
     }

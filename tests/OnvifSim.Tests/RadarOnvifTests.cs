@@ -225,15 +225,29 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
     [Fact]
     public async Task Scopes_CarryProfileMAndAnalytics_WithoutNvt()
     {
-        var document = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
-            $"<GetScopes xmlns=\"{RadarOnvifTest.DeviceNamespace}\"/>");
-        var scopes = RadarOnvifTest.AllByLocalName(document.Root!, "ScopeItem").Select(s => s.Value).ToList();
-        Assert.Contains(DeviceIdentity.ProfileMScope, scopes);
-        Assert.Contains("onvif://www.onvif.org/type/analytics", scopes);
-        Assert.Contains($"onvif://www.onvif.org/hardware/{RadarOnvifTest.ExpectedHardware}", scopes);
-        Assert.Contains($"onvif://www.onvif.org/name/{Uri.EscapeDataString(RadarOnvifTest.RadarName)}", scopes);
-        Assert.Contains("onvif://www.onvif.org/location/OnvifSim", scopes);
-        Assert.DoesNotContain(scopes, s => s.Contains("Network_Video_Transmitter", StringComparison.Ordinal));
+        const string request = $"<GetScopes xmlns=\"{RadarOnvifTest.DeviceNamespace}\"/>";
+        var open = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId, request);
+        var openScopes = RadarOnvifTest.AllByLocalName(open.Root!, "ScopeItem").Select(s => s.Value).ToList();
+        Assert.DoesNotContain(DeviceIdentity.ProfileMScope, openScopes);
+        Assert.Contains("onvif://www.onvif.org/type/analytics", openScopes);
+        Assert.Contains($"onvif://www.onvif.org/hardware/{RadarOnvifTest.ExpectedHardware}", openScopes);
+        Assert.Contains($"onvif://www.onvif.org/name/{Uri.EscapeDataString(RadarOnvifTest.RadarName)}", openScopes);
+        Assert.Contains("onvif://www.onvif.org/location/OnvifSim", openScopes);
+        Assert.DoesNotContain(openScopes, s => s.Contains("Network_Video_Transmitter", StringComparison.Ordinal));
+
+        Store.Update(w => w.Radars.Single(r => r.Id == RadarOnvifTest.RadarId).Users =
+            [new UserModel { Username = RadarOnvifTest.RadarUser, Password = RadarOnvifTest.RadarPassword }]);
+        try
+        {
+            string token = RadarOnvifTest.UsernameToken(RadarOnvifTest.RadarUser, RadarOnvifTest.RadarPassword, DateTime.UtcNow);
+            var secured = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId, request, token);
+            var securedScopes = RadarOnvifTest.AllByLocalName(secured.Root!, "ScopeItem").Select(s => s.Value).ToList();
+            Assert.Contains(DeviceIdentity.ProfileMScope, securedScopes);
+        }
+        finally
+        {
+            Store.Update(w => w.Radars.Single(r => r.Id == RadarOnvifTest.RadarId).Users = []);
+        }
     }
 
     [Fact]
@@ -592,8 +606,26 @@ public class RadarDiscoveryTests(RadarDiscoverySimFactory factory) : IClassFixtu
         Assert.Contains("Device", advertisedTypes);
         var scopes = match.Element(Disc + "Scopes")!.Value;
         Assert.Contains("onvif://www.onvif.org/type/analytics", scopes);
-        Assert.Contains(DeviceIdentity.ProfileMScope, scopes);
+        Assert.DoesNotContain(DeviceIdentity.ProfileMScope, scopes);
         Assert.DoesNotContain("Network_Video_Transmitter", scopes);
+    }
+
+    [Fact]
+    public async Task Probe_AdvertisesProfileMScope_WhenTheRadarHasUsers()
+    {
+        var store = factory.Services.GetRequiredService<WorldStore>();
+        store.Update(w => w.Radars.Single(r => r.Id == RadarOnvifTest.RadarId).Users =
+            [new UserModel { Username = RadarOnvifTest.RadarUser, Password = RadarOnvifTest.RadarPassword }]);
+        try
+        {
+            var match = (await ProbeAsync("")).Single(m => m.Element(Disc + "XAddrs")!.Value.Contains(
+                $":{RadarOnvifTest.PortOf(factory)}/onvif/device_service"));
+            Assert.Contains(DeviceIdentity.ProfileMScope, match.Element(Disc + "Scopes")!.Value);
+        }
+        finally
+        {
+            store.Update(w => w.Radars.Single(r => r.Id == RadarOnvifTest.RadarId).Users = []);
+        }
     }
 
     [Fact]

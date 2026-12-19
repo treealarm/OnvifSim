@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using OnvifSim.Analytics;
 using OnvifSim.Onvif;
+using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Services;
 using OnvifSim.Recording;
 using OnvifSim.Rtsp;
@@ -18,8 +20,8 @@ namespace OnvifSim.Streaming;
 // recording (ReplayStreams). A stream is served only on its device's RTSP listener. Only the device's
 // users may play them, and nobody while a camera's network is down.
 public sealed class CameraStreams(
-    SceneState scene, FeedManager feeds, AnalyticsManager analytics, RadarSessionManager radarSessions, ReplayStreams replay,
-    CameraNetwork network, HttpAuthenticator authenticator, RtspEndpoints endpoints)
+    SceneState scene, FeedManager feeds, AnalyticsManager analytics, RadarSessionManager radarSessions, RadarEventStream radarEvents,
+    ReplayStreams replay, CameraNetwork network, HttpAuthenticator authenticator, RtspEndpoints endpoints)
     : IRtspMediaSource
 {
     private const string VideoTrackName = "track1";
@@ -41,7 +43,14 @@ public sealed class CameraStreams(
     {
         if (Resolve(path, localPort) is not { } resolved) return null;
         if (resolved.Radar is { } radar)
-            return new RtspMedia(DisplayName(radar), [RadarVideoTrack(radar.Id), RadarMetadataTrack(radar.Id)]);
+        {
+            // The profile's configuration set decides the stream: no VideoEncoder means no video track,
+            // no Metadata means no metadata track.
+            var tracks = new List<RtspTrack>();
+            if (RadarMedia.SendsVideo(radar)) tracks.Add(RadarVideoTrack(radar.Id));
+            if (RadarMedia.HasConfiguration(radar, "Metadata")) tracks.Add(RadarMetadataTrack(radar.Id));
+            return tracks.Count == 0 ? null : new RtspMedia(DisplayName(radar), tracks);
+        }
         var camera = resolved.Camera!;
         if (!network.IsOnline(camera.Id)) return null;
         if (resolved.IsReplay) return new RtspMedia(DisplayName(camera), [replay.VideoTrack(camera)]);
@@ -207,6 +216,7 @@ public sealed class CameraStreams(
             await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
             {
                 if (frame.Jpeg is not { } jpeg) continue;
+                if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.SendsVideo(radar)) continue;
                 batch.Clear();
                 JpegPacketizer.Packetize(sender.Stream, jpeg, frame.CaptureTimestamp, batch);
                 await sender.SendAsync(batch, cancellationToken);
@@ -214,34 +224,82 @@ public sealed class CameraStreams(
         }
     }
 
-    // A radar's metadata track sends every tick while there are objects or deletions, the frame that
-    // removes the last object included, then only a heartbeat once a second; SetSynchronizationPoint
-    // sends the next document at once. Video and metadata of a tick share the capture timestamp, so
-    // both tracks are on the same timeline.
+    // A radar's metadata track carries ground-truth documents (when the profile has the Analytics
+    // configuration and the metadata configuration's Analytics flag is on) and Media events (when the
+    // configuration has Events and the event passes its topic filter). Ground-truth documents go out
+    // every tick while there are objects or deletions, the frame that removes the last object included,
+    // then only a heartbeat once a second; SetSynchronizationPoint sends the next document at once.
+    // Video and metadata of a tick share the capture timestamp, so both tracks are on the same timeline.
     private async Task SendRadarMetadataAsync(string radarId, RtpSender sender, CancellationToken cancellationToken)
     {
         if (radarSessions.Subscribe(radarId, RadarTrack.Metadata) is not { } subscription) return;
         using (subscription)
+        using (var events = radarEvents.Subscribe(radarId))
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        using (var sendGate = new SemaphoreSlim(1, 1))
         {
-            var batch = new RtpPacketBatch();
-            RadarFrame? previous = null;
-            var lastSent = DateTimeOffset.MinValue;
-            await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
+            async Task SendDocumentAsync(byte[] document, long timestamp, CancellationToken token)
             {
-                if (frame.Metadata is not { } document) continue;
-                // A client may switch the metadata configuration's analytics flag off over Media2;
-                // the track sends nothing while it is off and resumes with the next full document.
-                if (scene.FindRadar(radarId) is { } radar && !RadarMedia.EffectiveMetadata(radar).Analytics) continue;
-                bool first = previous == null;
-                if (frame.SynchronizationPoint || first || IsWorthSendingRadar(frame, previous, lastSent))
+                await sendGate.WaitAsync(token);
+                try
                 {
-                    batch.Clear();
-                    MetadataPacketizer.Packetize(sender.Stream, document, frame.CaptureTimestamp, batch);
-                    await sender.SendAsync(batch, cancellationToken);
-                    lastSent = frame.UtcTime;
+                    var batch = new RtpPacketBatch();
+                    MetadataPacketizer.Packetize(sender.Stream, document, timestamp, batch);
+                    await sender.SendAsync(batch, token);
                 }
-                previous = frame;
+                finally
+                {
+                    sendGate.Release();
+                }
             }
+            var frames = SendRadarFramesAsync(radarId, subscription.Frames, SendDocumentAsync, linked.Token);
+            var notifications = SendRadarEventsAsync(radarId, events.Reader, SendDocumentAsync, linked.Token);
+            await Task.WhenAny(frames, notifications);
+            linked.Cancel();
+            try
+            {
+                await Task.WhenAll(frames, notifications);
+            }
+            catch (OperationCanceledException) when (linked.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
+    private async Task SendRadarFramesAsync(string radarId, ChannelReader<RadarFrame> frames,
+        Func<byte[], long, CancellationToken, Task> send, CancellationToken cancellationToken)
+    {
+        RadarFrame? previous = null;
+        var lastSent = DateTimeOffset.MinValue;
+        await foreach (var frame in frames.ReadAllAsync(cancellationToken))
+        {
+            if (frame.Metadata is not { } document) continue;
+            // A client may remove the Metadata/Analytics configurations or switch the metadata
+            // configuration's analytics flag off over Media2; the track sends no ground truth while
+            // analytics is off and resumes with the next full document.
+            if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.SendsAnalytics(radar))
+            {
+                previous = null;
+                continue;
+            }
+            bool first = previous == null;
+            if (frame.SynchronizationPoint || first || IsWorthSendingRadar(frame, previous, lastSent))
+            {
+                await send(document, frame.CaptureTimestamp, cancellationToken);
+                lastSent = frame.UtcTime;
+            }
+            previous = frame;
+        }
+    }
+
+    private async Task SendRadarEventsAsync(string radarId, ChannelReader<RadarEvent> notifications,
+        Func<byte[], long, CancellationToken, Task> send, CancellationToken cancellationToken)
+    {
+        await foreach (var notification in notifications.ReadAllAsync(cancellationToken))
+        {
+            if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.AcceptsEvent(radar, notification.Topic)) continue;
+            var document = MetadataDocument.WriteRadarEvents([notification.Notification]);
+            await send(document, Stopwatch.GetTimestamp(), cancellationToken);
         }
     }
 

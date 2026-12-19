@@ -71,6 +71,7 @@ builder.Services.AddSingleton<AnalyticsManager>();
 builder.Services.AddSingleton<GroundTruthProvider>();
 builder.Services.AddSingleton<RadarSessionManager>();
 builder.Services.AddSingleton<PullPoints>();
+builder.Services.AddSingleton<RadarEventStream>();
 builder.Services.AddSingleton<RecordingLog>();
 builder.Services.AddSingleton<CameraNetwork>();
 builder.Services.AddSingleton<ReplayStreams>();

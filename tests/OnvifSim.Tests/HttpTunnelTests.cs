@@ -1,9 +1,13 @@
+using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Xml.Linq;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using OnvifSim.Onvif;
 using OnvifSim.Rtsp;
@@ -48,7 +52,8 @@ public sealed class HttpTunnelClient : IAsyncDisposable
         Stream stream = tcp.GetStream();
         if (tls)
         {
-            var ssl = new SslStream(stream, false, (_, _, _, _) => true);
+            var ssl = new SslStream(stream, false, (_, _, _, errors) =>
+                (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None);
             await ssl.AuthenticateAsClientAsync("127.0.0.1");
             stream = ssl;
         }
@@ -86,6 +91,19 @@ public sealed class HttpTunnelClient : IAsyncDisposable
         }
     }
 
+    // Reads the GET stream until the server closes the tunnel.
+    public async Task WaitForCloseAsync(TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            while (await _getStream.ReadAsync(_buffer.AsMemory(), cts.Token) > 0) { }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _getStream.DisposeAsync();
@@ -106,7 +124,8 @@ public sealed class HttpTunnelClient : IAsyncDisposable
         Stream post = postTcp.GetStream();
         if (_tls)
         {
-            var ssl = new SslStream(post, false, (_, _, _, _) => true);
+            var ssl = new SslStream(post, false, (_, _, _, errors) =>
+                (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None);
             await ssl.AuthenticateAsClientAsync("127.0.0.1");
             post = ssl;
         }
@@ -217,6 +236,14 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
     private const string RadarId = RadarOnvifTest.RadarId;
     private const string MetadataTrack = RadarTestSupport.MetadataTrack;
     private const string Interleaved = "RTP/AVP/TCP;unicast;interleaved=0-1";
+    private const string TunnelContentType = "application/x-rtsp-tunnelled";
+    private const string SessionHeader = "Session";
+    private const string TransportHeader = "Transport";
+    private const string DescribeMethod = "DESCRIBE";
+    private const string SetupMethod = "SETUP";
+    private const string PlayMethod = "PLAY";
+    private const string TeardownMethod = "TEARDOWN";
+    private const string VideoTrack = RadarTestSupport.VideoTrack;
     private const string RadarUser = RadarOnvifTest.RadarUser;
     private const string RadarPassword = RadarOnvifTest.RadarPassword;
 
@@ -245,19 +272,19 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
 
         await using var tunnel = await HttpTunnelClient.ConnectAsync(OnvifPort, RadarId, tls: false);
         var url = $"rtsp://127.0.0.1:{RtspPort}/{RadarId}";
-        var describe = await tunnel.RequestAsync("DESCRIBE", url);
+        var describe = await tunnel.RequestAsync(DescribeMethod, url);
         Assert.Equal(200, describe.Status);
         Assert.Contains(MetadataTrack, describe.Body, StringComparison.Ordinal);
 
-        var setup = await tunnel.RequestAsync("SETUP", $"{url}/{MetadataTrack}", ("Transport", Interleaved));
+        var setup = await tunnel.RequestAsync(SetupMethod, $"{url}/{MetadataTrack}", (TransportHeader, Interleaved));
         Assert.Equal(200, setup.Status);
         Assert.NotNull(setup.SessionId);
-        Assert.Equal(200, (await tunnel.RequestAsync("PLAY", url, ("Session", setup.SessionId!))).Status);
+        Assert.Equal(200, (await tunnel.RequestAsync(PlayMethod, url, (SessionHeader, setup.SessionId!))).Status);
 
         var frame = await tunnel.ReadFrameAsync(channel: 0).WaitAsync(RadarTestSupport.WaitTimeout);
         var document = RadarTestSupport.ParseMetadata(frame);
         Assert.Equal("MetadataStream", document.Root!.Name.LocalName);
-        Assert.Equal(200, (await tunnel.RequestAsync("TEARDOWN", url, ("Session", setup.SessionId!))).Status);
+        Assert.Equal(200, (await tunnel.RequestAsync(TeardownMethod, url, (SessionHeader, setup.SessionId!))).Status);
     }
 
     [Fact]
@@ -265,7 +292,8 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
     {
         using var handler = new HttpClientHandler
         {
-            ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+            ServerCertificateCustomValidationCallback = (_, _, _, errors) =>
+                (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None,
         };
         using var client = new HttpClient(handler);
         var uri = await StreamUriOverHttpsAsync(client);
@@ -273,13 +301,13 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
 
         await using var tunnel = await HttpTunnelClient.ConnectAsync(OnvifPort, RadarId, tls: true);
         var url = $"rtsp://127.0.0.1:{RtspPort}/{RadarId}";
-        Assert.Equal(200, (await tunnel.RequestAsync("DESCRIBE", url)).Status);
-        var setup = await tunnel.RequestAsync("SETUP", $"{url}/{MetadataTrack}", ("Transport", Interleaved));
+        Assert.Equal(200, (await tunnel.RequestAsync(DescribeMethod, url)).Status);
+        var setup = await tunnel.RequestAsync(SetupMethod, $"{url}/{MetadataTrack}", (TransportHeader, Interleaved));
         Assert.Equal(200, setup.Status);
-        Assert.Equal(200, (await tunnel.RequestAsync("PLAY", url, ("Session", setup.SessionId!))).Status);
+        Assert.Equal(200, (await tunnel.RequestAsync(PlayMethod, url, (SessionHeader, setup.SessionId!))).Status);
         var frame = await tunnel.ReadFrameAsync(channel: 0).WaitAsync(RadarTestSupport.WaitTimeout);
         Assert.NotEmpty(RadarTestSupport.ParseMetadata(frame).Root!.Elements());
-        Assert.Equal(200, (await tunnel.RequestAsync("TEARDOWN", url, ("Session", setup.SessionId!))).Status);
+        Assert.Equal(200, (await tunnel.RequestAsync(TeardownMethod, url, (SessionHeader, setup.SessionId!))).Status);
     }
 
     [Fact]
@@ -293,14 +321,14 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
             tunnel.Username = RadarUser;
             tunnel.Password = RadarPassword;
             var url = $"rtsp://127.0.0.1:{RtspPort}/{RadarId}";
-            var describe = await tunnel.RequestAsync("DESCRIBE", url);
+            var describe = await tunnel.RequestAsync(DescribeMethod, url);
             Assert.Equal(200, describe.Status);
-            var setup = await tunnel.RequestAsync("SETUP", $"{url}/{MetadataTrack}", ("Transport", Interleaved));
+            var setup = await tunnel.RequestAsync(SetupMethod, $"{url}/{MetadataTrack}", (TransportHeader, Interleaved));
             Assert.Equal(200, setup.Status);
-            Assert.Equal(200, (await tunnel.RequestAsync("PLAY", url, ("Session", setup.SessionId!))).Status);
+            Assert.Equal(200, (await tunnel.RequestAsync(PlayMethod, url, (SessionHeader, setup.SessionId!))).Status);
             var frame = await tunnel.ReadFrameAsync(channel: 0).WaitAsync(RadarTestSupport.WaitTimeout);
             Assert.NotEmpty(RadarTestSupport.ParseMetadata(frame).Root!.Elements());
-            Assert.Equal(200, (await tunnel.RequestAsync("TEARDOWN", url, ("Session", setup.SessionId!))).Status);
+            Assert.Equal(200, (await tunnel.RequestAsync(TeardownMethod, url, (SessionHeader, setup.SessionId!))).Status);
         }
         finally
         {
@@ -316,13 +344,243 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         try
         {
             await using var tunnel = await HttpTunnelClient.ConnectAsync(OnvifPort, RadarId, tls: false);
-            var describe = await tunnel.RequestAsync("DESCRIBE", $"rtsp://127.0.0.1:{RtspPort}/{RadarId}");
+            var describe = await tunnel.RequestAsync(DescribeMethod, $"rtsp://127.0.0.1:{RtspPort}/{RadarId}");
             Assert.Equal(401, describe.Status);
             Assert.Contains(describe.Headers("WWW-Authenticate"), challenge => challenge.StartsWith("Digest "));
         }
         finally
         {
             Store.Update(w => w.Radars.Single(r => r.Id == RadarId).Users = []);
+        }
+    }
+
+    [Fact]
+    public async Task Tunnel_CarriesVideoAndMetadataTracks()
+    {
+        await using var tunnel = await HttpTunnelClient.ConnectAsync(OnvifPort, RadarId, tls: false);
+        var url = $"rtsp://127.0.0.1:{RtspPort}/{RadarId}";
+        var describe = await tunnel.RequestAsync(DescribeMethod, url);
+        Assert.Equal(200, describe.Status);
+        Assert.Contains(VideoTrack, describe.Body, StringComparison.Ordinal);
+        Assert.Contains(MetadataTrack, describe.Body, StringComparison.Ordinal);
+
+        var videoSetup = await tunnel.RequestAsync(SetupMethod, $"{url}/{VideoTrack}", (TransportHeader, "RTP/AVP/TCP;unicast;interleaved=0-1"));
+        Assert.Equal(200, videoSetup.Status);
+        var metadataSetup = await tunnel.RequestAsync(SetupMethod, $"{url}/{MetadataTrack}",
+            (TransportHeader, "RTP/AVP/TCP;unicast;interleaved=2-3"), (SessionHeader, videoSetup.SessionId!));
+        Assert.Equal(200, metadataSetup.Status);
+        Assert.Equal(200, (await tunnel.RequestAsync(PlayMethod, url, (SessionHeader, videoSetup.SessionId!))).Status);
+
+        var videoPackets = await tunnel.ReadFrameAsync(channel: 0).WaitAsync(RadarTestSupport.WaitTimeout);
+        Assert.NotEmpty(videoPackets);
+        var metadataPackets = await tunnel.ReadFrameAsync(channel: 2).WaitAsync(RadarTestSupport.WaitTimeout);
+        var document = RadarTestSupport.ParseMetadata(metadataPackets);
+        RadarTestSupport.ValidateAgainstSchema(RadarTestSupport.PacketXml(metadataPackets));
+        Assert.Equal("MetadataStream", document.Root!.Name.LocalName);
+        Assert.Equal(200, (await tunnel.RequestAsync(TeardownMethod, url, (SessionHeader, videoSetup.SessionId!))).Status);
+    }
+
+    [Fact]
+    public async Task SystemReboot_ClosesAnActiveTunnelAndTheListenerComesBack()
+    {
+        int port = OnvifPort;
+        await using var tunnel = await HttpTunnelClient.ConnectAsync(port, RadarId, tls: false);
+        var url = $"rtsp://127.0.0.1:{RtspPort}/{RadarId}";
+        Assert.Equal(200, (await tunnel.RequestAsync(DescribeMethod, url)).Status);
+        var setup = await tunnel.RequestAsync(SetupMethod, $"{url}/{MetadataTrack}", (TransportHeader, Interleaved));
+        Assert.Equal(200, setup.Status);
+        Assert.Equal(200, (await tunnel.RequestAsync(PlayMethod, url, (SessionHeader, setup.SessionId!))).Status);
+
+        var reboot = await PostDeviceAsync(port, $"<SystemReboot xmlns=\"{RadarOnvifTest.DeviceNamespace}\" />");
+        Assert.Equal(HttpStatusCode.OK, reboot.StatusCode);
+        await tunnel.WaitForCloseAsync(TimeSpan.FromSeconds(5));
+
+        await WaitForRadarAsync();
+        int newPort = OnvifPort;
+        await using var fresh = await HttpTunnelClient.ConnectAsync(newPort, RadarId, tls: false);
+        Assert.Equal(200, (await fresh.RequestAsync(DescribeMethod, $"rtsp://127.0.0.1:{RtspPort}/{RadarId}")).Status);
+    }
+
+    [Fact]
+    public async Task ConcurrentFirstGetAndPost_ShareOneTunnel()
+    {
+        const string cookie = "race";
+        var manager = factory.Services.GetRequiredService<HttpTunnelManager>();
+        int port = OnvifPort;
+        int rtspPort = RtspPort;
+        using var gate = new SemaphoreSlim(0, 2);
+
+        async Task<(string Status, int TunnelCount)> RunGetAsync()
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync("127.0.0.1", port);
+            await gate.WaitAsync();
+            Stream stream = tcp.GetStream();
+            string request = $"GET /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: {TunnelContentType}\r\n" +
+                             $"X-SessionCookie: {cookie}\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(request));
+            string http = await ReadHeaderAsync(stream);
+            Assert.StartsWith("HTTP/1.1 200", http);
+            int count = manager.ActiveTunnelCount;
+            string status = await ReadLineAsync(stream);
+            return (status, count);
+        }
+
+        async Task<string> RunPostAsync()
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync("127.0.0.1", port);
+            await gate.WaitAsync();
+            Stream stream = tcp.GetStream();
+            string rtsp = $"DESCRIBE rtsp://127.0.0.1:{rtspPort}/{RadarId} RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+            string body = Convert.ToBase64String(Encoding.ASCII.GetBytes(rtsp));
+            string http = $"POST /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: {TunnelContentType}\r\n" +
+                          $"X-SessionCookie: {cookie}\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(http));
+            return await ReadHeaderAsync(stream);
+        }
+
+        var getTask = RunGetAsync();
+        var postTask = RunPostAsync();
+        gate.Release(2);
+        var (getStatus, tunnelCount) = await getTask.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.StartsWith("RTSP/1.0 200", getStatus);
+        Assert.Equal(1, tunnelCount);
+        Assert.StartsWith("HTTP/1.1 200", await postTask.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task BadBase64Post_ReturnsBadRequestAndClosesTheTunnel()
+    {
+        int port = OnvifPort;
+        await using var tunnel = await HttpTunnelClient.ConnectAsync(port, RadarId, tls: false);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", port);
+        string body = "!!!!";
+        string http = $"POST /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: {TunnelContentType}\r\n" +
+                      $"X-SessionCookie: tunnel\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}";
+        await tcp.GetStream().WriteAsync(Encoding.ASCII.GetBytes(http));
+        string response = await ReadHeaderAsync(tcp.GetStream());
+        Assert.StartsWith("HTTP/1.1 400", response);
+        await tunnel.WaitForCloseAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task PostWaitingForTheResponseBeforeItsBody_Works()
+    {
+        int port = OnvifPort;
+        int rtspPort = RtspPort;
+        const string cookie = "early";
+        using var getTcp = new TcpClient();
+        await getTcp.ConnectAsync("127.0.0.1", port);
+        Stream getStream = getTcp.GetStream();
+        string get = $"GET /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: {TunnelContentType}\r\n" +
+                     $"X-SessionCookie: {cookie}\r\nConnection: close\r\n\r\n";
+        await getStream.WriteAsync(Encoding.ASCII.GetBytes(get));
+        Assert.StartsWith("HTTP/1.1 200", await ReadHeaderAsync(getStream));
+
+        using var postTcp = new TcpClient();
+        await postTcp.ConnectAsync("127.0.0.1", port);
+        Stream postStream = postTcp.GetStream();
+        string rtsp = $"DESCRIBE rtsp://127.0.0.1:{rtspPort}/{RadarId} RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+        string body = Convert.ToBase64String(Encoding.ASCII.GetBytes(rtsp));
+        string post = $"POST /{RadarId} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: {TunnelContentType}\r\n" +
+                      $"X-SessionCookie: {cookie}\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\nConnection: close\r\n\r\n";
+        await postStream.WriteAsync(Encoding.ASCII.GetBytes(post));
+        Assert.StartsWith("HTTP/1.1 200", await ReadHeaderAsync(postStream));
+
+        await postStream.WriteAsync(Encoding.ASCII.GetBytes(body));
+        Assert.StartsWith("RTSP/1.0 200", await ReadLineAsync(getStream));
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("localhost")]
+    public async Task HttpsCertificate_MatchesTheConnectedAddress(string targetHost)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", OnvifPort);
+        SslPolicyErrors errors = SslPolicyErrors.None;
+        using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, e) =>
+        {
+            errors = e;
+            return (e & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None;
+        });
+        await ssl.AuthenticateAsClientAsync(targetHost);
+        Assert.Equal(SslPolicyErrors.RemoteCertificateChainErrors, errors);
+    }
+
+    [Fact]
+    public async Task HttpsCertificate_RejectsAnotherHost()
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", OnvifPort);
+        using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, e) =>
+            (e & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None);
+        await Assert.ThrowsAsync<AuthenticationException>(() => ssl.AuthenticateAsClientAsync("not-onvifsim.invalid"));
+    }
+
+    private async Task<HttpResponseMessage> PostDeviceAsync(int port, string body)
+    {
+        using var client = new HttpClient();
+        var content = new StringContent(
+            $"<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\"><s:Body>{body}</s:Body></s:Envelope>", Encoding.UTF8);
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/soap+xml; charset=utf-8");
+        return await client.PostAsync($"http://127.0.0.1:{port}/onvif/device_service", content);
+    }
+
+    private async Task WaitForRadarAsync()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            try
+            {
+                int port = RadarOnvifTest.PortOf(factory);
+                var response = await PostDeviceAsync(port,
+                    $"<GetDeviceInformation xmlns=\"{RadarOnvifTest.DeviceNamespace}\" />");
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    await Task.Delay(200);
+                    if (RadarOnvifTest.PortOf(factory) == port)
+                    {
+                        var stable = await PostDeviceAsync(port,
+                            $"<GetDeviceInformation xmlns=\"{RadarOnvifTest.DeviceNamespace}\" />");
+                        if (stable.StatusCode == HttpStatusCode.OK) return;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+            {
+            }
+            await Task.Delay(50);
+        }
+        Assert.Fail("The radar did not come back after SystemReboot.");
+    }
+
+    private static async Task<string> ReadHeaderAsync(Stream stream)
+    {
+        var bytes = new List<byte>();
+        while (true)
+        {
+            var one = new byte[1];
+            int read = await stream.ReadAsync(one).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            if (read == 0) throw new EndOfStreamException("The server closed the connection.");
+            bytes.Add(one[0]);
+            if (bytes.Count >= 4 && bytes[^4] == '\r' && bytes[^3] == '\n' && bytes[^2] == '\r' && bytes[^1] == '\n')
+                return Encoding.ASCII.GetString([.. bytes]);
+        }
+    }
+
+    private static async Task<string> ReadLineAsync(Stream stream)
+    {
+        var line = new StringBuilder();
+        while (true)
+        {
+            var one = new byte[1];
+            int read = await stream.ReadAsync(one).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            if (read == 0) throw new EndOfStreamException("The server closed the connection.");
+            if (one[0] == '\n') return line.ToString().TrimEnd('\r');
+            line.Append((char)one[0]);
         }
     }
 
@@ -357,5 +615,69 @@ public class HttpTunnelTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         var content = new StringContent(envelope, Encoding.UTF8);
         content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("application/soap+xml; charset=utf-8");
         return content;
+    }
+}
+
+// A factory with a configured PFX certificate and its SAN, to prove the HTTPS option replaces the
+// ephemeral certificate and that clients validating the name connect.
+public sealed class ConfiguredHttpsCertificateFactory : SimFactory
+{
+    public const string HostName = "radar-cert.example";
+    private const string CertificatePassword = "test-password";
+    public string CertificatePath { get; } = Path.Combine(Path.GetTempPath(), $"onvifsim-cert-{Guid.NewGuid():N}.pfx");
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=OnvifSim", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddDnsName(HostName);
+        request.CertificateExtensions.Add(names.Build());
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+        File.WriteAllBytes(CertificatePath, certificate.Export(X509ContentType.Pfx, CertificatePassword));
+        builder.UseSetting("https-certificate", CertificatePath);
+        builder.UseSetting("https-certificate-password", CertificatePassword);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        try { File.Delete(CertificatePath); }
+        catch (IOException) { }
+    }
+}
+
+public class ConfiguredHttpsCertificateTests(ConfiguredHttpsCertificateFactory factory)
+    : IClassFixture<ConfiguredHttpsCertificateFactory>, IAsyncLifetime
+{
+    private const string RadarId = RadarOnvifTest.RadarId;
+
+    public async Task InitializeAsync()
+    {
+        _ = factory.Services;
+        factory.Services.GetRequiredService<WorldStore>().Update(w =>
+        {
+            if (!w.Radars.Any(r => r.Id == RadarId))
+                w.Radars.Add(new RadarModel { Id = RadarId, Name = RadarOnvifTest.RadarName });
+        });
+        await RadarOnvifTest.WaitForPortAsync(factory);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task HttpsCertificate_UsesTheConfiguredPfxAndItsSan()
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", RadarOnvifTest.PortOf(factory));
+        SslPolicyErrors errors = SslPolicyErrors.None;
+        using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, e) =>
+        {
+            errors = e;
+            return (e & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None;
+        });
+        await ssl.AuthenticateAsClientAsync(ConfiguredHttpsCertificateFactory.HostName);
+        Assert.Equal(SslPolicyErrors.RemoteCertificateChainErrors, errors);
     }
 }

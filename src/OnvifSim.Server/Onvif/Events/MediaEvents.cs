@@ -41,15 +41,19 @@ public static class MediaEvents
 
     public static void PublishProfileChanged(OnvifRequestContext context, string profileToken)
     {
-        if (context.IsRadar)
-            context.PullPoints.Publish(context.Device.Id, ProfileChangedTopic,
-                ProfileChanged(profileToken, context.PullPoints.Time.GetUtcNow()));
+        if (!context.IsRadar) return;
+        var time = context.PullPoints.Time.GetUtcNow();
+        var notification = ProfileChanged(profileToken, time);
+        context.PullPoints.Publish(context.Device.Id, ProfileChangedTopic, notification);
+        context.RadarEvents.Publish(context.Device.Id, ProfileChangedTopic, notification, time);
     }
 
     public static void PublishConfigurationChanged(OnvifRequestContext context, string token, string type)
     {
-        if (context.IsRadar)
-            context.PullPoints.Publish(context.Device.Id, ConfigurationChangedTopic,
-                ConfigurationChanged(token, type, context.PullPoints.Time.GetUtcNow()));
+        if (!context.IsRadar) return;
+        var time = context.PullPoints.Time.GetUtcNow();
+        var notification = ConfigurationChanged(token, type, time);
+        context.PullPoints.Publish(context.Device.Id, ConfigurationChangedTopic, notification);
+        context.RadarEvents.Publish(context.Device.Id, ConfigurationChangedTopic, notification, time);
     }
 }

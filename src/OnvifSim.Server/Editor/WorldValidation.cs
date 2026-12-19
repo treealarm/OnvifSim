@@ -338,6 +338,8 @@ public static partial class WorldValidation
         {
             Require(scope.Length is >= 1 and <= 255 && Uri.TryCreate(scope, UriKind.Absolute, out _),
                 $"Radar {radar.Id}: scope '{scope}' must be an absolute URI of at most 255 characters.");
+            Require(!DeviceIdentity.IsFixedScope(radar, scope),
+                $"Radar {radar.Id}: scope '{scope}' duplicates a fixed scope.");
         }
         RequireUnique(scopes, $"Radar {radar.Id}: scope");
     }

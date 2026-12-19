@@ -361,11 +361,14 @@ public sealed class RadarModel
 }
 
 // The radar's metadata configuration as changed over ONVIF: its name, whether the metadata track
-// carries analytics, and the single event topic filter requested. Other fields are fixed.
+// carries analytics, whether it carries events (the Events element was present; if no topic
+// expression is stored, all events are sent), and the single event topic filter requested. Other
+// fields are fixed.
 public sealed class RadarMetadataModel
 {
     public string Name { get; set; } = "Metadata";
     public bool Analytics { get; set; } = true;
+    public bool EventStreamingEnabled { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EventTopicExpression { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

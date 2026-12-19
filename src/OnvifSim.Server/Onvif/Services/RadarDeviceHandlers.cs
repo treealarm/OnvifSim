@@ -25,50 +25,60 @@ public sealed class RadarDeviceHandlers(OnvifRequestContext context)
         var mode = request.DiscoveryMode == DiscoveryMode.NonDiscoverable
             ? RadarDiscoveryMode.NonDiscoverable
             : RadarDiscoveryMode.Discoverable;
-        var radarId = context.Radar.Id;
-        context.Store.Update(world => world.Radars.Single(r => r.Id == radarId).DiscoveryMode = mode);
+        context.Store.Update(world => Find(world).DiscoveryMode = mode);
         return new DeviceContract.SetDiscoveryModeResponse();
     }
 
     public DeviceContract.SetScopesResponse SetScopes(DeviceContract.SetScopesRequest request)
     {
-        var fixedScopes = DeviceIdentity.FixedScopes(context.Radar);
-        var scopes = Normalize(request.Scopes ?? [], fixedScopes);
-        UpdateScopes(scopes);
+        var requested = request.Scopes ?? [];
+        context.Store.Update(world =>
+        {
+            var radar = Find(world);
+            radar.Scopes = Normalize(requested, radar);
+        });
         return new DeviceContract.SetScopesResponse();
     }
 
     public DeviceContract.AddScopesResponse AddScopes(DeviceContract.AddScopesRequest request)
     {
-        var fixedScopes = DeviceIdentity.FixedScopes(context.Radar);
-        var scopes = DeviceIdentity.ConfigurableScopes(context.Radar).ToList();
-        foreach (var scope in request.ScopeItem ?? [])
+        context.Store.Update(world =>
         {
-            CheckScope(scope);
-            if (fixedScopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) continue;
-            if (scopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) continue;
-            scopes.Add(scope);
-        }
-        if (scopes.Count > DeviceIdentity.MaxConfigurableScopes)
-            throw OnvifFault.TooManyScopes(DeviceIdentity.MaxConfigurableScopes);
-        UpdateScopes(scopes);
+            var radar = Find(world);
+            var scopes = DeviceIdentity.ConfigurableScopes(radar).ToList();
+            foreach (var scope in request.ScopeItem ?? [])
+            {
+                CheckScope(scope);
+                if (DeviceIdentity.IsFixedScope(radar, scope)) continue;
+                if (scopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) continue;
+                scopes.Add(scope);
+            }
+            if (scopes.Count > DeviceIdentity.MaxConfigurableScopes)
+                throw OnvifFault.TooManyScopes(DeviceIdentity.MaxConfigurableScopes);
+            radar.Scopes = scopes;
+        });
         return new DeviceContract.AddScopesResponse();
     }
 
     public DeviceContract.RemoveScopesResponse RemoveScopes(DeviceContract.RemoveScopesRequest request)
     {
-        var scopes = DeviceIdentity.ConfigurableScopes(context.Radar).ToList();
-        var fixedScopes = DeviceIdentity.FixedScopes(context.Radar);
         var removed = new List<string>();
-        foreach (var scope in request.ScopeItem ?? [])
+        context.Store.Update(world =>
         {
-            if (fixedScopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) throw OnvifFault.FixedScope(scope);
-            if (!scopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) throw OnvifFault.NoScope(scope);
-            removed.Add(scope);
-        }
-        foreach (var scope in removed)
-            scopes.RemoveAll(existing => string.Equals(existing, scope, StringComparison.OrdinalIgnoreCase));
-        UpdateScopes(scopes);
+            var radar = Find(world);
+            var scopes = DeviceIdentity.ConfigurableScopes(radar).ToList();
+            var removing = new List<string>();
+            foreach (var scope in request.ScopeItem ?? [])
+            {
+                if (DeviceIdentity.IsFixedScope(radar, scope)) throw OnvifFault.FixedScope(scope);
+                if (!scopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) throw OnvifFault.NoScope(scope);
+                removing.Add(scope);
+            }
+            foreach (var scope in removing)
+                scopes.RemoveAll(existing => string.Equals(existing, scope, StringComparison.OrdinalIgnoreCase));
+            radar.Scopes = scopes;
+            removed = removing;
+        });
         return new DeviceContract.RemoveScopesResponse { ScopeItem = [.. removed] };
     }
 
@@ -79,13 +89,13 @@ public sealed class RadarDeviceHandlers(OnvifRequestContext context)
         return new DeviceContract.SystemRebootResponse { Message = "Rebooting." };
     }
 
-    private List<string> Normalize(IEnumerable<string> requested, IReadOnlyList<string> fixedScopes)
+    private static List<string> Normalize(IEnumerable<string> requested, RadarModel radar)
     {
         var scopes = new List<string>();
         foreach (var scope in requested)
         {
             CheckScope(scope);
-            if (fixedScopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) continue;
+            if (DeviceIdentity.IsFixedScope(radar, scope)) continue;
             if (!scopes.Contains(scope, StringComparer.OrdinalIgnoreCase)) scopes.Add(scope);
         }
         if (scopes.Count > DeviceIdentity.MaxConfigurableScopes)
@@ -99,9 +109,6 @@ public sealed class RadarDeviceHandlers(OnvifRequestContext context)
             throw OnvifFault.InvalidArgValue($"Scope '{scope}' must be an absolute URI of at most {MaxScopeLength} characters.");
     }
 
-    private void UpdateScopes(List<string> scopes)
-    {
-        var radarId = context.Radar.Id;
-        context.Store.Update(world => world.Radars.Single(r => r.Id == radarId).Scopes = scopes);
-    }
+    private RadarModel Find(WorldModel world) =>
+        world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
 }

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net;
 using OnvifSim.Rtsp;
@@ -12,12 +11,28 @@ namespace OnvifSim.Onvif;
 // by X-SessionCookie when present, otherwise by path and client address. The decoded RTSP stream is
 // served by the ordinary RtspConnection over a pipe transport; RTSP Digest authentication happens
 // inside the tunnel, between the client and the RTSP media source.
+//
+// Tunnel creation is atomic: concurrent first GET and POST for one pair share the tunnel (GET may
+// read the stream only once, POSTs may repeat). A POST that never gets its GET is closed after a
+// short timeout, and the device's listener lifecycle closes its tunnels before stopping Kestrel so
+// an active GET cannot hold a restart or reconciliation open.
 public sealed class HttpTunnelManager(RtspServer rtsp, ILogger<HttpTunnelManager> logger)
 {
     private const string TunnelContentType = "application/x-rtsp-tunnelled";
     private const string SessionCookieHeader = "X-SessionCookie";
+    private static readonly TimeSpan UnpairedTimeout = TimeSpan.FromSeconds(15);
+    // Some RTSP-over-HTTP clients wait for the POST's 200 response before sending the RTSP body;
+    // answer early when no body arrives promptly, otherwise hold the response for an error status.
+    private static readonly TimeSpan EarlyResponseDelay = TimeSpan.FromMilliseconds(250);
 
-    private readonly ConcurrentDictionary<string, Tunnel> _tunnels = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, Tunnel> _tunnels = new(StringComparer.Ordinal);
+
+    // Diagnostics and tests: how many tunnels are currently tracked.
+    public int ActiveTunnelCount
+    {
+        get { lock (_gate) return _tunnels.Count; }
+    }
 
     // Handles a request addressed to a radar's stream path on its ONVIF listener; false when the
     // request is not a tunnel request for that path.
@@ -38,10 +53,42 @@ public sealed class HttpTunnelManager(RtspServer rtsp, ILogger<HttpTunnelManager
         return false;
     }
 
+    // Closes every tunnel of one device (SystemReboot, removal or listener move), so a live GET
+    // finishes before Kestrel is stopped.
+    public async Task CloseDeviceAsync(string deviceId)
+    {
+        List<Tunnel> closing;
+        lock (_gate)
+        {
+            closing = _tunnels.Values
+                .Where(tunnel => string.Equals(tunnel.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (var tunnel in closing) _tunnels.Remove(tunnel.Key);
+        }
+        await Task.WhenAll(closing.Select(tunnel => tunnel.CloseAsync()));
+    }
+
+    public async Task CloseAllAsync()
+    {
+        List<Tunnel> closing;
+        lock (_gate)
+        {
+            closing = [.. _tunnels.Values];
+            _tunnels.Clear();
+        }
+        await Task.WhenAll(closing.Select(tunnel => tunnel.CloseAsync()));
+    }
+
     private async Task HandleGetAsync(HttpContext http, string deviceId, string streamPath, IPEndPoint localStreamEndPoint)
     {
         string key = KeyOf(http, deviceId, streamPath);
-        var tunnel = GetOrCreate(key, http, localStreamEndPoint);
+        var (tunnel, attached) = Acquire(key, deviceId, http, localStreamEndPoint, isGet: true);
+        if (!attached)
+        {
+            // Only one GET may read the tunnel's output pipe.
+            http.Response.StatusCode = StatusCodes.Status409Conflict;
+            return;
+        }
         var response = http.Response;
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = TunnelContentType;
@@ -68,43 +115,65 @@ public sealed class HttpTunnelManager(RtspServer rtsp, ILogger<HttpTunnelManager
                 if (result.IsCompleted || result.IsCanceled) break;
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException)
         {
         }
         finally
         {
-            await CloseAsync(key, tunnel);
+            await CloseTunnelAsync(tunnel);
         }
     }
 
     private async Task HandlePostAsync(HttpContext http, string deviceId, string streamPath, IPEndPoint localStreamEndPoint)
     {
         string key = KeyOf(http, deviceId, streamPath);
-        var tunnel = GetOrCreate(key, http, localStreamEndPoint);
+        var (tunnel, _) = Acquire(key, deviceId, http, localStreamEndPoint, isGet: false);
         var decoder = new Base64StreamDecoder();
         var buffer = new byte[4096];
+        bool responseStarted = false;
         try
         {
-            while (true)
+            var body = http.Request.Body;
+            var firstRead = body.ReadAsync(buffer.AsMemory(), http.RequestAborted).AsTask();
+            if (await Task.WhenAny(firstRead, Task.Delay(EarlyResponseDelay, http.RequestAborted)) != firstRead)
             {
-                int read = await http.Request.Body.ReadAsync(buffer, http.RequestAborted);
-                if (read == 0) break;
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                await http.Response.StartAsync(http.RequestAborted);
+                await http.Response.Body.FlushAsync(http.RequestAborted);
+                responseStarted = true;
+            }
+            int read = await firstRead;
+            while (read > 0)
+            {
                 var decoded = decoder.Decode(buffer.AsSpan(0, read));
                 if (decoded.Length > 0) await tunnel.WriteClientAsync(decoded, http.RequestAborted);
+                read = await body.ReadAsync(buffer, http.RequestAborted);
             }
             decoder.Complete();
-            http.Response.StatusCode = StatusCodes.Status200OK;
-            http.Response.ContentLength = 0;
+            if (!responseStarted)
+            {
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentLength = 0;
+            }
         }
         catch (InvalidDataException ex)
         {
             logger.LogInformation("RTSP over HTTP from {Client}: bad POST body: {Reason}", http.Connection.RemoteIpAddress, ex.Message);
-            http.Response.StatusCode = StatusCodes.Status400BadRequest;
+            if (!responseStarted)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                http.Response.ContentLength = 0;
+            }
+            await CloseTunnelAsync(tunnel);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException)
         {
-            http.Response.StatusCode = StatusCodes.Status200OK;
-            http.Response.ContentLength = 0;
+            if (!responseStarted)
+            {
+                http.Response.StatusCode = StatusCodes.Status200OK;
+                http.Response.ContentLength = 0;
+            }
+            await CloseTunnelAsync(tunnel);
         }
     }
 
@@ -115,37 +184,74 @@ public sealed class HttpTunnelManager(RtspServer rtsp, ILogger<HttpTunnelManager
         return $"{deviceId}|{streamPath}|{client}|{cookie}";
     }
 
-    private Tunnel GetOrCreate(string key, HttpContext http, IPEndPoint localStreamEndPoint)
+    // Finds or creates the tunnel for a key under one lock; a second GET for the same tunnel is
+    // refused (attached false), a POST always joins the existing or new tunnel.
+    private (Tunnel Tunnel, bool Attached) Acquire(string key, string deviceId, HttpContext http, IPEndPoint localStreamEndPoint, bool isGet)
     {
-        if (_tunnels.TryGetValue(key, out var existing) && !existing.IsClosed) return existing;
-        var remote = new IPEndPoint(http.Connection.RemoteIpAddress ?? IPAddress.Loopback, http.Connection.RemotePort);
-        var tunnel = new Tunnel(rtsp, logger, remote, localStreamEndPoint);
-        _tunnels[key] = tunnel;
-        tunnel.Start();
-        return tunnel;
+        lock (_gate)
+        {
+            if (_tunnels.TryGetValue(key, out var existing) && !existing.IsClosed)
+            {
+                if (!isGet) return (existing, true);
+                return (existing, existing.TryAttachGet());
+            }
+            var remote = new IPEndPoint(http.Connection.RemoteIpAddress ?? IPAddress.Loopback, http.Connection.RemotePort);
+            var tunnel = new Tunnel(key, deviceId, rtsp, logger, remote, localStreamEndPoint, CloseTunnelAsync, UnpairedTimeout);
+            if (isGet && !tunnel.TryAttachGet())
+            {
+                // A fresh tunnel always accepts its first GET; keep the compiler happy and fail closed.
+                _ = tunnel.CloseAsync();
+                return (tunnel, false);
+            }
+            _tunnels[key] = tunnel;
+            tunnel.Start();
+            return (tunnel, true);
+        }
     }
 
-    private async Task CloseAsync(string key, Tunnel tunnel)
+    private Task CloseTunnelAsync(Tunnel tunnel)
     {
-        _tunnels.TryRemove(new KeyValuePair<string, Tunnel>(key, tunnel));
-        await tunnel.CloseAsync();
+        lock (_gate)
+        {
+            if (_tunnels.TryGetValue(tunnel.Key, out var current) && ReferenceEquals(current, tunnel))
+                _tunnels.Remove(tunnel.Key);
+        }
+        return tunnel.CloseAsync();
     }
 
-    private sealed class Tunnel(RtspServer rtsp, ILogger logger, IPEndPoint remote, IPEndPoint localStreamEndPoint)
+    private sealed class Tunnel(
+        string key, string deviceId, RtspServer rtsp, ILogger logger, IPEndPoint remote, IPEndPoint localStreamEndPoint,
+        Func<Tunnel, Task> onUnpairedTimeout, TimeSpan unpairedTimeout)
     {
         private readonly Pipe _fromClient = new(new PipeOptions(useSynchronizationContext: false));
         private readonly Pipe _toClient = new(new PipeOptions(useSynchronizationContext: false));
         private readonly CancellationTokenSource _closed = new();
+        private readonly CancellationTokenSource _pairTimeout = new();
         private readonly SemaphoreSlim _writeGate = new(1, 1);
+        private readonly Lock _closeGate = new();
         private Task _serveTask = Task.CompletedTask;
+        private Task? _closeTask;
         private int _closedFlag;
+        private int _getAttached;
 
+        public string Key => key;
+        public string DeviceId => deviceId;
         public bool IsClosed => Volatile.Read(ref _closedFlag) != 0;
         public PipeReader Output => _toClient.Reader;
+
+        // The single GET of the pair; it also cancels the orphan timeout.
+        public bool TryAttachGet()
+        {
+            if (Interlocked.CompareExchange(ref _getAttached, 1, 0) != 0) return false;
+            try { _pairTimeout.Cancel(); }
+            catch (ObjectDisposedException) { }
+            return true;
+        }
 
         public void Start()
         {
             _serveTask = Task.Run(ServeAsync);
+            _ = ExpireIfUnpairedAsync();
         }
 
         public async Task WriteClientAsync(byte[] data, CancellationToken cancellationToken)
@@ -173,9 +279,16 @@ public sealed class HttpTunnelManager(RtspServer rtsp, ILogger<HttpTunnelManager
             }
         }
 
-        public async Task CloseAsync()
+        public Task CloseAsync()
         {
-            Interlocked.Exchange(ref _closedFlag, 1);
+            lock (_closeGate) return _closeTask ??= CloseCoreAsync();
+        }
+
+        private async Task CloseCoreAsync()
+        {
+            if (Interlocked.Exchange(ref _closedFlag, 1) != 0) return;
+            try { _pairTimeout.Cancel(); }
+            catch (ObjectDisposedException) { }
             _closed.Cancel();
             CompleteWriter(_fromClient.Writer);
             CompleteWriter(_toClient.Writer);
@@ -184,6 +297,20 @@ public sealed class HttpTunnelManager(RtspServer rtsp, ILogger<HttpTunnelManager
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException) { }
             _writeGate.Dispose();
             _closed.Dispose();
+            _pairTimeout.Dispose();
+        }
+
+        private async Task ExpireIfUnpairedAsync()
+        {
+            try
+            {
+                await Task.Delay(unpairedTimeout, _pairTimeout.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                return;
+            }
+            if (!IsClosed) _ = onUnpairedTimeout(this);
         }
 
         private async Task ServeAsync()

@@ -13,7 +13,7 @@ namespace OnvifSim.Onvif;
 // valid behind NAT or Docker port mapping.
 public sealed class OnvifRequestContext(
     OnvifDevice device, CameraModel? camera, RadarModel? radar,
-    WorldStore store, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, DeviceIoController deviceIo,
+    WorldStore store, PtzSimulator ptz, PullPoints pullPoints, RadarEventStream radarEvents, RecordingLog recordings, DeviceIoController deviceIo,
     AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, HttpRequest request, int rtspPort, bool hasH264,
     Func<string, Task> rebootDevice)
 {
@@ -37,6 +37,7 @@ public sealed class OnvifRequestContext(
     public WorldStore Store => store;
     public PtzSimulator Ptz => ptz;
     public PullPoints PullPoints => pullPoints;
+    public RadarEventStream RadarEvents => radarEvents;
     public RecordingLog Recordings => recordings;
     // The one place a relay's state changes, shared with the editor.
     public DeviceIoController DeviceIo => deviceIo;

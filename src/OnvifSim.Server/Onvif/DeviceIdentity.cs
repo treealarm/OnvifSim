@@ -54,16 +54,23 @@ public static class DeviceIdentity
     // ONVIF Core allows an arbitrary number of configurable scopes; the simulator keeps a sane cap.
     public const int MaxConfigurableScopes = 32;
 
-    // A radar is an analytics device and, since M8, a Profile M device: it advertises Profile M, but
-    // still neither Network_Video_Transmitter nor a camera's type/video_encoder scope. Fixed scopes
-    // are derived from the device; configurable ones are stored in the radar model.
+    // A radar is an analytics device and, since M8, a Profile M device when it has users: Profile M
+    // requires HTTP Digest and RTSP Digest, so an open radar (no users) does not advertise its scope.
+    // A radar still has neither Network_Video_Transmitter nor a camera's type/video_encoder scope.
+    // Fixed scopes are derived from the device; configurable ones are stored in the radar model.
     public static IReadOnlyList<string> FixedScopes(RadarModel radar) =>
     [
-        ProfileMScope,
+        .. radar.Users.Count > 0 ? [ProfileMScope] : Array.Empty<string>(),
         "onvif://www.onvif.org/type/analytics",
         $"onvif://www.onvif.org/hardware/{HardwareId(radar)}",
         $"onvif://www.onvif.org/name/{Uri.EscapeDataString(radar.Name.Length > 0 ? radar.Name : radar.Id)}",
     ];
+
+    // Profile/M is reserved even while an open radar does not advertise it: a configurable scope
+    // cannot turn it back on without users.
+    public static bool IsFixedScope(RadarModel radar, string scope) =>
+        string.Equals(scope, ProfileMScope, StringComparison.OrdinalIgnoreCase)
+        || FixedScopes(radar).Contains(scope, StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<string> ConfigurableScopes(RadarModel radar) =>
         radar.Scopes ?? [DefaultLocationScope];

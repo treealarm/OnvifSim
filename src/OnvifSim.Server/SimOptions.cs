@@ -18,6 +18,10 @@ public sealed class SimOptions
     public int OnvifBasePort { get; init; } = 8001;
     // The host WS-Discovery puts into XAddrs; by default the local address of the route to the client.
     public string? AdvertiseHost { get; init; }
+    // A PFX certificate and its password for HTTPS (RTSP over HTTPS on the ONVIF port). Without one
+    // an ephemeral self-signed certificate is generated for the address the client connected to.
+    public string? HttpsCertificate { get; init; }
+    public string? HttpsCertificatePassword { get; init; }
     // WS-Discovery's UDP port; 0 turns discovery off. Only tests move it: clients look on 3702.
     public int DiscoveryPort { get; init; } = 3702;
     // The ffmpeg that encodes H.264: a path, "none" to serve JPEG only, or null to look for it on PATH.
@@ -41,6 +45,8 @@ public sealed class SimOptions
         int rtpPort = PortFromEnvironment("ONVIFSIM_RTP_PORT", 6970);
         int onvifBasePort = PortFromEnvironment("ONVIFSIM_ONVIF_BASE_PORT", 8001);
         string? advertiseHost = Environment.GetEnvironmentVariable("ONVIFSIM_ADVERTISE_HOST");
+        string? httpsCertificate = Environment.GetEnvironmentVariable("ONVIFSIM_HTTPS_CERTIFICATE");
+        string? httpsCertificatePassword = Environment.GetEnvironmentVariable("ONVIFSIM_HTTPS_CERTIFICATE_PASSWORD");
         int discoveryPort = PortFromEnvironment("ONVIFSIM_DISCOVERY_PORT", 3702);
         string? ffmpeg = Environment.GetEnvironmentVariable("ONVIFSIM_FFMPEG");
         string mapTiles = Environment.GetEnvironmentVariable("ONVIFSIM_MAP_TILE_URL") ?? OnvifSim.World.TerrainMaps.DefaultTileUrl;
@@ -71,6 +77,8 @@ public sealed class SimOptions
                 case "--rtp-port": rtpPort = int.Parse(value); break;
                 case "--onvif-base-port": onvifBasePort = int.Parse(value); break;
                 case "--advertise-host": advertiseHost = value; break;
+                case "--https-certificate": httpsCertificate = value; break;
+                case "--https-certificate-password": httpsCertificatePassword = value; break;
                 case "--discovery-port": discoveryPort = int.Parse(value); break;
                 case "--ffmpeg": ffmpeg = value; break;
                 case "--write-world": writeWorld = value; break;
@@ -82,6 +90,8 @@ public sealed class SimOptions
         {
             DataDirectory = Path.GetFullPath(data), WebPort = port, RtspPort = rtspPort, RtpPort = rtpPort,
             OnvifBasePort = onvifBasePort, AdvertiseHost = advertiseHost,
+            HttpsCertificate = string.IsNullOrWhiteSpace(httpsCertificate) ? null : httpsCertificate,
+            HttpsCertificatePassword = httpsCertificatePassword,
             DiscoveryPort = discoveryPort, Ffmpeg = string.IsNullOrEmpty(ffmpeg) ? null : ffmpeg,
             OpenBrowser = !noBrowser, Bench = bench, WriteWorld = writeWorld,
             MapTiles = string.IsNullOrWhiteSpace(mapTiles) ? null : mapTiles,

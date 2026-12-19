@@ -1,4 +1,5 @@
 using System.Xml;
+using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Soap;
 using OnvifSim.Onvif.Wsdl;
 using OnvifSim.World;
@@ -48,6 +49,35 @@ public static class RadarMedia
 
     public static bool HasConfiguration(RadarModel radar, string type) =>
         EffectiveConfigurations(radar).Contains(type, StringComparer.Ordinal);
+
+    // Whether the profile's configurations give the radar a video track: a source and an encoder.
+    public static bool SendsVideo(RadarModel radar) =>
+        HasConfiguration(radar, "VideoSource") && HasConfiguration(radar, "VideoEncoder");
+
+    // Whether the metadata track carries ground-truth analytics: the profile needs both the metadata
+    // and the analytics configuration, and the metadata configuration's analytics flag must be on.
+    public static bool SendsAnalytics(RadarModel radar) =>
+        HasConfiguration(radar, "Metadata") && HasConfiguration(radar, "Analytics") && EffectiveMetadata(radar).Analytics;
+
+    // Whether an event topic passes the metadata configuration's Events filter: Events absent means
+    // no events, Events without a topic expression means every event.
+    public static bool AcceptsEvent(RadarModel radar, string topic)
+    {
+        if (!HasConfiguration(radar, "Metadata")) return false;
+        var metadata = EffectiveMetadata(radar);
+        if (!metadata.EventStreamingEnabled) return false;
+        if (string.IsNullOrWhiteSpace(metadata.EventTopicExpression)) return true;
+        return EventTopicFilter(metadata)(topic);
+    }
+
+    private static Func<string, bool> EventTopicFilter(RadarMetadataModel metadata)
+    {
+        var document = new XmlDocument();
+        var expression = document.CreateElement("wsnt", "TopicExpression", "http://docs.oasis-open.org/wsn/b-2");
+        expression.SetAttribute("Dialect", metadata.EventTopicDialect ?? DefaultEventTopicDialect);
+        expression.InnerText = metadata.EventTopicExpression ?? "";
+        return TopicFilter.Of(new FilterType { Any = [expression] });
+    }
 
     public static RadarMetadataModel EffectiveMetadata(RadarModel radar) =>
         radar.Metadata ?? new RadarMetadataModel { Name = DefaultMetadataName, Analytics = true };
@@ -102,13 +132,18 @@ public static class RadarMedia
     {
         var metadata = EffectiveMetadata(radar);
         EventSubscription? events = null;
-        if (!string.IsNullOrWhiteSpace(metadata.EventTopicExpression))
+        if (metadata.EventStreamingEnabled)
         {
-            var document = new XmlDocument();
-            var expression = document.CreateElement("wsnt", "TopicExpression", "http://docs.oasis-open.org/wsn/b-2");
-            expression.SetAttribute("Dialect", metadata.EventTopicDialect ?? DefaultEventTopicDialect);
-            expression.InnerText = metadata.EventTopicExpression;
-            events = new EventSubscription { Filter = new FilterType { Any = [expression] } };
+            FilterType? filter = null;
+            if (!string.IsNullOrWhiteSpace(metadata.EventTopicExpression))
+            {
+                var document = new XmlDocument();
+                var expression = document.CreateElement("wsnt", "TopicExpression", "http://docs.oasis-open.org/wsn/b-2");
+                expression.SetAttribute("Dialect", metadata.EventTopicDialect ?? DefaultEventTopicDialect);
+                expression.InnerText = metadata.EventTopicExpression;
+                filter = new FilterType { Any = [expression] };
+            }
+            events = new EventSubscription { Filter = filter };
         }
         return new MetadataConfiguration
         {
@@ -163,10 +198,11 @@ public static class RadarMedia
         ],
     };
 
-    // The module type has no parameters; an empty or absent list is the only valid one.
+    // The module type has no parameters; Parameters is required and must be empty.
     public static void CheckNoParameters(ItemList? parameters, string module)
     {
-        if (parameters is null) return;
+        if (parameters is null)
+            throw new OnvifFault(true, ["InvalidArgVal", "InvalidModule"], $"Analytics module '{module}' requires a Parameters element.");
         if (parameters.SimpleItem is { Length: > 0 } || parameters.ElementItem is { Length: > 0 })
             throw new OnvifFault(true, ["InvalidArgVal", "InvalidModule"], $"Analytics module '{module}' takes no parameters.");
     }
@@ -207,40 +243,52 @@ public static class RadarMedia
     };
 
     // SetMetadataConfiguration: the radar's metadata configuration keeps its fixed parts and stores
-    // the name, the analytics flag and the single event topic filter it was given.
-    public static void ApplyMetadataSettings(OnvifRequestContext context, MetadataConfiguration? configuration)
+    // the name, the analytics flag, whether events are streamed and the single event topic filter it
+    // was given. The read-modify-write happens inside one WorldStore.Update; true when the stored
+    // settings actually changed (and ConfigurationChanged belongs to be published).
+    public static bool ApplyMetadataSettings(OnvifRequestContext context, MetadataConfiguration? configuration)
     {
         if (configuration == null) throw OnvifFault.InvalidArgValue("The request has no configuration.");
         if (configuration.token != MetadataConfigurationToken) throw OnvifFault.NoConfig(configuration.token ?? "");
         if (configuration.PTZStatus is { } filter && (filter.Status || filter.Position))
             throw OnvifFault.ConfigModify("A radar has no PTZ status to stream.");
-        var current = EffectiveMetadata(context.CurrentRadar);
-        string name = configuration.Name is { Length: > 0 } requested ? requested : current.Name;
-        if (name.Length > 64) throw OnvifFault.ConfigModify("The metadata configuration name must be at most 64 characters.");
-        bool analytics = configuration.AnalyticsSpecified ? configuration.Analytics : current.Analytics;
-        var (expression, dialect) = ExtractEventFilter(configuration.Events);
+        string? requestedName = configuration.Name is { Length: > 0 } requested ? requested : null;
+        if (requestedName is { Length: > 64 }) throw OnvifFault.ConfigModify("The metadata configuration name must be at most 64 characters.");
+        bool analyticsSpecified = configuration.AnalyticsSpecified;
+        bool analytics = configuration.Analytics;
+        var (events, expression, dialect) = ExtractEventFilter(configuration.Events);
+        bool changed = false;
         context.Store.Update(world =>
         {
-            var radar = world.Radars.Single(r => r.Id == context.Radar.Id);
-            radar.Metadata = new RadarMetadataModel
+            var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
+            var current = EffectiveMetadata(radar);
+            var stored = new RadarMetadataModel
             {
-                Name = name,
-                Analytics = analytics,
+                Name = requestedName ?? current.Name,
+                Analytics = analyticsSpecified ? analytics : current.Analytics,
+                EventStreamingEnabled = events,
                 EventTopicExpression = expression,
                 EventTopicDialect = dialect,
             };
+            changed = current.Name != stored.Name || current.Analytics != stored.Analytics
+                      || current.EventStreamingEnabled != stored.EventStreamingEnabled
+                      || current.EventTopicExpression != stored.EventTopicExpression
+                      || current.EventTopicDialect != stored.EventTopicDialect;
+            radar.Metadata = stored;
         });
+        return changed;
     }
 
-    private static (string? Expression, string? Dialect) ExtractEventFilter(EventSubscription? events)
+    private static (bool Enabled, string? Expression, string? Dialect) ExtractEventFilter(EventSubscription? events)
     {
-        var topicExpression = events?.Filter?.Any?
+        if (events == null) return (false, null, null);
+        var topicExpression = events.Filter?.Any?
             .FirstOrDefault(e => e.LocalName == "TopicExpression" && e.NamespaceURI == "http://docs.oasis-open.org/wsn/b-2");
-        if (topicExpression == null) return (null, null);
+        if (topicExpression == null) return (true, null, null);
         var expression = topicExpression.InnerText.Trim();
-        if (expression.Length == 0) return (null, null);
+        if (expression.Length == 0) return (true, null, null);
         var dialect = topicExpression.GetAttribute("Dialect");
         if (string.IsNullOrWhiteSpace(dialect)) dialect = DefaultEventTopicDialect;
-        return (expression, dialect);
+        return (true, expression, dialect);
     }
 }

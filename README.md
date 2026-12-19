@@ -83,19 +83,24 @@ editor, and put away the ones you no longer use without losing them.
 - ONVIF Device, Media2 and Analytics services (`GetSupportedMetadata` with the `urn:onvifsim` type
   and a deterministic `SampleFrame`), WS-Discovery, and authentication with per-radar users as on
   cameras.
-- **ONVIF Profile M.** The radar advertises `onvif://www.onvif.org/Profile/M` and implements the
-  mandatory Profile M interface set: Device, Media2 and Analytics services with their
-  `GetServiceCapabilities`; WS-Discovery with `GetScopes`, `GetDiscoveryMode`/`SetDiscoveryMode` and
-  `SetScopes`/`AddScopes`/`RemoveScopes`; `SystemReboot` (a controlled restart of the virtual radar,
-  not a no-op); the Radar View profile with `AddConfiguration`/`RemoveConfiguration`, metadata
-  configuration get/options/set and its `Events` filter; analytics module management
-  (`GetSupportedAnalyticsModules`, `GetAnalyticsModules`, `CreateAnalyticsModules`,
-  `ModifyAnalyticsModules`, `DeleteAnalyticsModules`, `GetAnalyticsModuleOptions` for the vendor
-  module `ons:GroundTruth`); `GetSupportedMetadata`; the Event service with pull points and the
-  `tns1:Media/ProfileChanged` and `tns1:Media/ConfigurationChanged` events; and RTSP over
-  RTP/UDP, RTP/RTSP/TCP, RTP/RTSP/HTTP/TCP and RTP/RTSP/HTTPS/TCP (an HTTP GET/POST tunnel on the
-  radar's ONVIF port, plain or over TLS with an ephemeral self-signed certificate). With no users
-  configured the radar is open — a simulator relaxation, not a Profile M configuration. Camera-only
+- **ONVIF Profile M.** With at least one user the radar advertises
+  `onvif://www.onvif.org/Profile/M` and implements the mandatory Profile M interface set: Device,
+  Media2 and Analytics services with their `GetServiceCapabilities`; WS-Discovery with `GetScopes`,
+  `GetDiscoveryMode`/`SetDiscoveryMode` and `SetScopes`/`AddScopes`/`RemoveScopes`; `SystemReboot`
+  (a controlled restart of the virtual radar, not a no-op); the Radar View profile with
+  `AddConfiguration`/`RemoveConfiguration`, metadata configuration get/options/set including the
+  `Events` presence and topic filter; analytics module management (`GetSupportedAnalyticsModules`,
+  `GetAnalyticsModules`, `CreateAnalyticsModules`, `ModifyAnalyticsModules`,
+  `DeleteAnalyticsModules`, `GetAnalyticsModuleOptions` for the vendor module `ons:GroundTruth`);
+  `GetSupportedMetadata`; the Event service with pull points and the `tns1:Media/ProfileChanged` and
+  `tns1:Media/ConfigurationChanged` events; and RTSP over RTP/UDP, RTP/RTSP/TCP, RTP/RTSP/HTTP/TCP
+  and RTP/RTSP/HTTPS/TCP (an HTTP GET/POST tunnel on the radar's ONVIF port, plain or over TLS with
+  a configurable certificate or an ephemeral self-signed one whose SAN matches the address the
+  client connected to). The profile's configuration set drives the RTSP stream: removing
+  `VideoEncoder` or `Metadata` removes the corresponding track, removing `Analytics` stops the
+  ground-truth documents, and events configured in `Metadata` are carried in the metadata stream.
+  Profile M requires HTTP Digest and RTSP Digest, so with no users the radar is open, does not
+  advertise `Profile/M`, and is a simulator relaxation, not a Profile M configuration. Camera-only
   steps `OnvifLib.Probe` tries (OSD, rules, DeviceIO) answer `ActionNotSupported`.
 
 **Devices you can wire**
@@ -487,10 +492,16 @@ its ONVIF port: `GetStreamUri` with `Protocol=RtspOverHttp` returns `http://<hos
 a GET with `Accept: application/x-rtsp-tunnelled` streams the RTSP responses and interleaved RTP as
 raw bytes, and POST requests with `Content-Type: application/x-rtsp-tunnelled` carry base64-encoded
 RTSP requests (`X-SessionCookie` pairs the two, or the path and client address when it is absent).
-The same port accepts TLS (detected from the first byte, with an ephemeral self-signed certificate),
-so `https://` works without a separate HTTPS listener; RTSP Digest authentication happens inside the
-tunnel. `RTP/RTSP/HTTP/TCP` and `RTP/RTSP/HTTPS/TCP` carry the RTP stream interleaved in the RTSP
-connection (`Transport: RTP/AVP/TCP`).
+The same port accepts TLS (detected from the first byte), so `https://` works without a separate
+HTTPS listener; RTSP Digest authentication happens inside the tunnel. By default the TLS certificate
+is an ephemeral self-signed one per local address with SANs for `localhost`, the machine name and the
+address the client connected to; to use a certificate with your own SANs, pass a PFX with
+`--https-certificate <path>` (`ONVIFSIM_HTTPS_CERTIFICATE`) and optionally
+`--https-certificate-password <password>` (`ONVIFSIM_HTTPS_CERTIFICATE_PASSWORD`). A POST whose body
+arrives only after the client sees the HTTP response is answered `200` once the headers arrive, so
+clients that wait for the response before sending RTSP do not deadlock. `RTP/RTSP/HTTP/TCP` and
+`RTP/RTSP/HTTPS/TCP` carry the RTP stream interleaved in the RTSP connection
+(`Transport: RTP/AVP/TCP`).
 
 ffmpeg-based players need about 20 frames to start (they measure the frame rate first): ~2 s at the
 default 10 fps, ~7 s at 3 fps. VLC and GStreamer show the first frame at once.
@@ -532,6 +543,12 @@ to report or to delete, and once a second as a heartbeat when the frame is empty
 the radar. Objects come from the world model, not from any camera's view: hidden, distant or
 `detectable: false` entities are included; static objects and parked cars are not. The vendor type
 `ons:GroundTruth` and its sample frame are served by `GetSupportedMetadata`.
+
+When the metadata configuration has `Events` enabled, a radar's metadata track also carries
+`tt:Event` documents, each a `wsnt:NotificationMessage` for `tns1:Media/ProfileChanged` or
+`tns1:Media/ConfigurationChanged`; `Events` absent sends none, `Events` without a filter sends all
+topics, and `Events` with a `TopicExpression` filter sends only matching topics. They are sent even
+while the analytics flag is off.
 
 ### H.264
 
@@ -631,44 +648,53 @@ cameras: `--onvif-base-port` + camera count + radar index (`onvifPort` in the ac
 pins one); `bindAddress` and `rtspPort` work as on a camera. WS-Discovery answers Probes asking for
 `tds:Device` or `dn:NetworkVideoTransmitter` and advertises `Types` `dn:NetworkVideoTransmitter
 tds:Device`, so clients that probe only for NetworkVideoTransmitter find it; its scopes are
-`Profile/M`, `type/analytics`, hardware, name and location (location and any added scopes are
-configurable over ONVIF) — it is an analytics/Profile M device, not a camera, so it advertises
-neither `Network_Video_Transmitter` nor camera scopes. It serves:
+`type/analytics`, hardware, name and location, plus `Profile/M` when it has at least one user
+(location and any added scopes are configurable over ONVIF) — it is an analytics/Profile M device,
+not a camera, so it advertises neither `Network_Video_Transmitter` nor camera scopes. It serves:
 
 - **Device**: `GetDeviceInformation` (model "Simulated virtual radar", hardware `OnvifSim-Radar`),
   `GetSystemDateAndTime`, `GetServices` (Device, Media2 and Analytics only), `GetServiceCapabilities`,
   `GetCapabilities` (Device only), scopes, hostname, users, read-only network/DNS/NTP and storage
-  answers. It has no PTZ, Imaging, Events, DeviceIO or Profile G services.
+  answers. It has no PTZ, Imaging, DeviceIO or Profile G services.
 - **Media2**: one fixed profile `Profile_1` **Radar View** with `VideoSource_1`,
   `VideoSourceConfig_1`, `VideoEncoder_1` (JPEG 1280×720, 10 fps), `Metadata_1` (analytics on, no
   PTZ status) and `VideoAnalytics_1`. `GetProfiles`/`GetProfile`, `GetVideoSources`,
   `GetVideoSourceConfigurations`, `GetVideoEncoderConfigurations`/`Options`,
   `GetMetadataConfigurations`/`Options`/`Set`, `GetAnalyticsConfigurations`, `GetStreamUri`,
-  `GetSnapshotUri` and `SetSynchronizationPoint` are served. The settings are fixed: writing back
-  the configuration that was read succeeds, while turning analytics off or asking for PTZ status is
-  refused.
+  `GetSnapshotUri` and `SetSynchronizationPoint` are served. The profile's configuration set may be
+  changed with `AddConfiguration`/`RemoveConfiguration` and gates the stream: no `VideoEncoder`
+  removes the video track, no `Metadata` removes the metadata track, and no `Analytics` stops
+  ground-truth documents. `SetMetadataConfiguration` stores the name, the analytics flag and the
+  `Events` presence/topic filter (PTZ status is refused); the options/get operations filter by the
+  profile's configuration set.
 - **Analytics** (ver20): `GetServiceCapabilities` (`SupportedMetadata`) and `GetSupportedMetadata`
   for the vendor type `ons:GroundTruth` in `urn:onvifsim` — one `MetadataInfo` with a deterministic
   `SampleFrame` (one `Human`, one `Vehicle`) built by the same writer as the stream; an unknown type
   gets an empty list.
 - **Authentication** as on a camera: the radar's `users`, WS-Security UsernameToken and HTTP
-  Digest/Basic on ONVIF, Digest/Basic on RTSP. With no users the radar is open — a simulator
-  relaxation, not a Profile M configuration (Profile M requires HTTP Digest and RTSP Digest).
-- **Profile M**: the radar is a Profile M device and advertises the
-  `onvif://www.onvif.org/Profile/M` scope. Its Device service adds `GetDiscoveryMode`/
-  `SetDiscoveryMode`, `SetScopes`/`AddScopes`/`RemoveScopes` (fixed scopes stay, configurable ones
-  are saved in the world file) and `SystemReboot` (a controlled restart: RTSP sessions close, the
-  radar session's `ObjectId`s reset, pull points are dropped, the ONVIF listener is recreated and
-  WS-Discovery sees Bye and Hello; the settings come back from the world model). Media2 accepts
-  `AddConfiguration`/`RemoveConfiguration` for VideoSource, VideoEncoder, Analytics and Metadata
-  configurations of the Radar View profile and `SetMetadataConfiguration` saves the name, analytics
-  flag and event filter; the Analytics service manages the single non-fixed `ons:GroundTruth`
+  Digest/Basic on ONVIF, Digest/Basic on RTSP. With no users the radar is open and does not
+  advertise `Profile/M` — a simulator relaxation, not a Profile M configuration (Profile M requires
+  HTTP Digest and RTSP Digest).
+- **Profile M**: with at least one user the radar advertises the
+  `onvif://www.onvif.org/Profile/M` scope (an open radar with no users does not; `Profile/M` is
+  reserved and cannot be added as a configurable scope). Its Device service adds
+  `GetDiscoveryMode`/`SetDiscoveryMode`, `SetScopes`/`AddScopes`/`RemoveScopes` (fixed scopes stay,
+  configurable ones are saved in the world file) and `SystemReboot` (a controlled restart: RTSP
+  sessions and active HTTP tunnels close, the radar session's `ObjectId`s reset, pull points are
+  dropped, the ONVIF listener is recreated and WS-Discovery sees Bye and Hello; the settings come
+  back from the world model). Media2 accepts `AddConfiguration`/`RemoveConfiguration` for
+  VideoSource, VideoEncoder, Analytics and Metadata configurations of the Radar View profile
+  (tokens are checked per type) and `SetMetadataConfiguration` saves the name, analytics flag and
+  `Events` presence/topic filter; the profile's configuration set gates the RTSP tracks and
+  ground-truth documents. The Analytics service manages the single non-fixed `ons:GroundTruth`
   module (`GetSupportedAnalyticsModules`, `GetAnalyticsModules`, `CreateAnalyticsModules`,
   `ModifyAnalyticsModules`, `DeleteAnalyticsModules`, `GetAnalyticsModuleOptions`). The Event
   service offers pull points and raises `tns1:Media/ProfileChanged` and
-  `tns1:Media/ConfigurationChanged`. Streaming supports RTP/UDP, RTP/RTSP/TCP and,
-  through the HTTP tunnel on the ONVIF port, RTP/RTSP/HTTP/TCP and RTP/RTSP/HTTPS/TCP
-  (`GetNetworkProtocols` reports HTTPS there; the certificate is ephemeral and self-signed).
+  `tns1:Media/ConfigurationChanged`; when `Events` is present in `Metadata_1` the same events are
+  sent in the metadata stream (all events without a filter, only matching topics with a
+  `TopicExpression`). Streaming supports RTP/UDP, RTP/RTSP/TCP and, through the HTTP tunnel on the
+  ONVIF port, RTP/RTSP/HTTP/TCP and RTP/RTSP/HTTPS/TCP (`GetNetworkProtocols` reports HTTPS
+  there).
 
 XAddrs and stream URIs use the address the client connected to. WS-Discovery advertises the address
 of the route towards the client, or `--advertise-host` (`ONVIFSIM_ADVERTISE_HOST`) when that is not
