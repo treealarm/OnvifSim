@@ -245,6 +245,10 @@ public static partial class WorldValidation
     private static void CheckAircraft(AircraftModel aircraft)
     {
         Require(aircraft.Id.Length > 0, "An aircraft has no id.");
+        Require(Enum.IsDefined(aircraft.Kind),
+            $"Aircraft {aircraft.Id}: kind {aircraft.Kind} is not one of {string.Join(", ", Enum.GetNames<AircraftKind>())}.");
+        Require(Enum.IsDefined(aircraft.Return),
+            $"Aircraft {aircraft.Id}: return mode {aircraft.Return} is not one of {string.Join(", ", Enum.GetNames<RouteReturn>())}.");
         Require(aircraft.Route.Count >= 1, $"Aircraft {aircraft.Id} needs at least one point to fly to.");
         Require(aircraft.Route.All(IsFinite), $"Aircraft {aircraft.Id}: route points must be finite.");
         Require(aircraft.Speed is >= 0 and <= 400, $"Aircraft {aircraft.Id}: speed {aircraft.Speed} m/s is outside 0..400.");

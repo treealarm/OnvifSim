@@ -17,7 +17,10 @@
   configurations. HTTPS uses a configurable PFX (`--https-certificate`) or an ephemeral certificate
   whose SANs cover the local address the client connected to; an open radar without users no longer
   advertises `Profile/M`; and world validation rejects configurable scopes that duplicate fixed
-  ones.
+  ones. Radar metadata tracks only the objects actually drawn: one that leaves the picture is
+  reported deleted, and a deletion from an unread frame is carried into the newer document instead
+  of being dropped by the latest-frame queue. World validation also rejects unknown aircraft
+  `Kind` and `Return` enum values.
 - **Aircraft: fixed-wing aircraft and quadcopters fly 3D routes.** A world may hold `aircraft` with a
   kind (`fixedWing` or `quadcopter`), a route of points whose Y is absolute altitude in world metres,
   speed, loop/reverse, dimensions, paint and `detectable`. A one-point route hovers (a quadcopter) or

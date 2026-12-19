@@ -64,7 +64,7 @@ editor, and put away the ones you no longer use without losing them.
   every moving car and every aircraft — fixed-wing or quadcopter — in the world, whatever `detectable`
   says, behind a house or outside every camera's view, with the world's id in `UUID` (e.g.
   `walker-1`), an integer `ObjectId` that is not reused while the session lives, and
-  `tt:ObjectTree/tt:Delete` when an object leaves the world.
+  `tt:ObjectTree/tt:Delete` when an object leaves the world or the picture.
 - Its fixed Media2 profile **Radar View** carries a synthetic 2D video and metadata in one RTSP
   stream. `track1` is an orthogonal top-down view of the whole world (Motion JPEG, 1280×720, 10 fps,
   north up, fixed scale, no zoom): a neutral background, a 50 m grid and the terrain border, people
@@ -535,10 +535,14 @@ object's base; an aircraft's Y is its absolute altitude and its `Velocity` is a 
 (east), 90° forward (north), normalized to [−180°, 180°]; aircraft also carry `Direction/@pitch`,
 positive while climbing, and omit `yaw` when the horizontal component is near zero. `Direction` is
 absent while the object stands still. An aircraft's `Orientation` is its body orientation; a
-quadcopter flying sideways can have `Orientation/Yaw` and `Direction/@yaw` point differently. An object that leaves the world is reported in `tt:ObjectTree/tt:Delete` with
-its `ObjectId` and `UUID`; if the same `UUID` returns it gets a new `ObjectId`. An `ObjectId` is
-not reused for the life of the session. A document goes out on every tick while there is something
-to report or to delete, and once a second as a heartbeat when the frame is empty.
+quadcopter flying sideways can have `Orientation/Yaw` and `Direction/@yaw` point differently. The
+document lists the objects whose markers were actually drawn; an object that leaves the world or the
+picture is reported in `tt:ObjectTree/tt:Delete` with its `ObjectId` and `UUID`. If the same `UUID`
+returns it gets a new `ObjectId`; an `ObjectId` is not reused for the life of the session. A
+subscriber that has not read a document when the next tick replaces it still receives the earlier
+document's deletions in the newer one, so a deletion is never lost. A document goes out on every tick
+while there is something to report or to delete, and once a second as a heartbeat when the frame is
+empty.
 `SetSynchronizationPoint` makes the next tick send the full document to every metadata subscriber of
 the radar. Objects come from the world model, not from any camera's view: hidden, distant or
 `detectable: false` entities are included; static objects and parked cars are not. The vendor type

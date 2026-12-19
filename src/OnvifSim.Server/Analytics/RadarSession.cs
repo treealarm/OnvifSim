@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Threading.Channels;
 using OnvifSim.GroundTruth;
 using OnvifSim.Onvif;
 using OnvifSim.Onvif.Services;
@@ -38,8 +37,8 @@ public sealed class RadarSession
     private readonly Action<RadarSession> _onStopped;
     private readonly ILogger _logger;
     private readonly Lock _gate = new();
-    private readonly List<Channel<RadarFrame>> _videoSubscribers = [];
-    private readonly List<Channel<RadarFrame>> _metadataSubscribers = [];
+    private readonly List<RadarFrameQueue> _videoSubscribers = [];
+    private readonly List<RadarFrameQueue> _metadataSubscribers = [];
     private CancellationTokenSource? _cts;
     private bool _stopped;
     private Dictionary<string, int> _ids = new(StringComparer.Ordinal);
@@ -66,10 +65,7 @@ public sealed class RadarSession
 
     public bool TrySubscribe(RadarTrack track, out Subscription subscription)
     {
-        var channel = Channel.CreateBounded<RadarFrame>(new BoundedChannelOptions(1)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = true,
-        });
+        var queue = new RadarFrameQueue();
         lock (_gate)
         {
             if (_stopped)
@@ -77,7 +73,7 @@ public sealed class RadarSession
                 subscription = null!;
                 return false;
             }
-            (track == RadarTrack.Video ? _videoSubscribers : _metadataSubscribers).Add(channel);
+            (track == RadarTrack.Video ? _videoSubscribers : _metadataSubscribers).Add(queue);
             if (_cts == null)
             {
                 _cts = new CancellationTokenSource();
@@ -85,7 +81,7 @@ public sealed class RadarSession
                 _ = Task.Run(() => RunAsync(token), CancellationToken.None);
             }
         }
-        subscription = new Subscription(this, channel);
+        subscription = new Subscription(this, queue);
         return true;
     }
 
@@ -104,13 +100,13 @@ public sealed class RadarSession
         }
     }
 
-    private void Unsubscribe(Channel<RadarFrame> channel)
+    private void Unsubscribe(RadarFrameQueue queue)
     {
         bool stopped = false;
         lock (_gate)
         {
-            if (!_videoSubscribers.Remove(channel) && !_metadataSubscribers.Remove(channel)) return;
-            channel.Writer.TryComplete();
+            if (!_videoSubscribers.Remove(queue) && !_metadataSubscribers.Remove(queue)) return;
+            queue.Complete();
             if (_videoSubscribers.Count == 0 && _metadataSubscribers.Count == 0 && !_stopped)
             {
                 _stopped = true;
@@ -158,8 +154,8 @@ public sealed class RadarSession
                     return;
                 }
 
-                Channel<RadarFrame>[] videoTargets;
-                Channel<RadarFrame>[] metadataTargets;
+                RadarFrameQueue[] videoTargets;
+                RadarFrameQueue[] metadataTargets;
                 lock (_gate)
                 {
                     if (_stopped) return;
@@ -168,13 +164,13 @@ public sealed class RadarSession
                 }
                 if (videoTargets.Length > 0 || metadataTargets.Length > 0)
                 {
-                    var frame = BuildFrame(snapshot, Stopwatch.GetTimestamp(),
+                    var built = BuildFrame(snapshot, Stopwatch.GetTimestamp(),
                         needVideo: videoTargets.Length > 0, needMetadata: metadataTargets.Length > 0);
                     lock (_gate)
                     {
                         if (_stopped) return;
-                        foreach (var channel in videoTargets) channel.Writer.TryWrite(frame);
-                        foreach (var channel in metadataTargets) channel.Writer.TryWrite(frame);
+                        foreach (var queue in videoTargets) queue.Publish(built.Frame);
+                        foreach (var queue in metadataTargets) queue.PublishMetadata(built.Frame, built.Objects, built.Deleted);
                     }
                 }
             }
@@ -191,7 +187,10 @@ public sealed class RadarSession
 
     private static TimeSpan FrameInterval => TimeSpan.FromSeconds(1.0 / RadarMedia.Fps);
 
-    private RadarFrame BuildFrame(SceneState.Snapshot snapshot, long captureTimestamp, bool needVideo, bool needMetadata)
+    private sealed record BuiltFrame(
+        RadarFrame Frame, IReadOnlyList<RadarDocumentObject> Objects, IReadOnlyList<GroundTruthDeletion> Deleted);
+
+    private BuiltFrame BuildFrame(SceneState.Snapshot snapshot, long captureTimestamp, bool needVideo, bool needMetadata)
     {
         var now = _time.GetUtcNow();
         var world = snapshot.World;
@@ -201,14 +200,17 @@ public sealed class RadarSession
         var boxes = new Dictionary<string, FrameBox>(view.Markers.Count, StringComparer.Ordinal);
         foreach (var marker in view.Markers) boxes[marker.Object.Id] = marker.Box;
 
-        var active = new Dictionary<string, int>(capture.Objects.Count, StringComparer.Ordinal);
-        var documentObjects = new List<RadarDocumentObject>(capture.Objects.Count);
+        // The document and the client's idea of the scene contain the objects whose markers were
+        // actually drawn. An object that leaves the picture is deleted like one that left the world,
+        // and gets a fresh ObjectId if it comes back into view.
+        var active = new Dictionary<string, int>(boxes.Count, StringComparer.Ordinal);
+        var documentObjects = new List<RadarDocumentObject>(boxes.Count);
         foreach (var truth in capture.Objects)
         {
+            if (!boxes.TryGetValue(truth.Id, out var box)) continue;
             if (!_ids.TryGetValue(truth.Id, out int id)) id = _nextId++;
             active[truth.Id] = id;
-            if (boxes.TryGetValue(truth.Id, out var box))
-                documentObjects.Add(new RadarDocumentObject(id, truth, box));
+            documentObjects.Add(new RadarDocumentObject(id, truth, box));
         }
         var deleted = new List<GroundTruthDeletion>();
         foreach (var (uuid, id) in _ids)
@@ -224,13 +226,14 @@ public sealed class RadarSession
             metadata = MetadataDocument.WriteRadar(now, documentObjects, capture.Deleted);
         }
         bool synchronize = Interlocked.Exchange(ref _synchronizationPoint, 0) != 0;
-        return new RadarFrame(now, captureTimestamp, jpeg, metadata, documentObjects.Count, deleted.Count, synchronize);
+        var frame = new RadarFrame(now, captureTimestamp, jpeg, metadata, documentObjects.Count, deleted.Count, synchronize);
+        return new BuiltFrame(frame, documentObjects, deleted);
     }
 
     private void CompleteAllLocked()
     {
-        foreach (var channel in _videoSubscribers) channel.Writer.TryComplete();
-        foreach (var channel in _metadataSubscribers) channel.Writer.TryComplete();
+        foreach (var queue in _videoSubscribers) queue.Complete();
+        foreach (var queue in _metadataSubscribers) queue.Complete();
         _videoSubscribers.Clear();
         _metadataSubscribers.Clear();
     }
@@ -242,9 +245,9 @@ public sealed class RadarSession
         Interlocked.Exchange(ref _synchronizationPoint, 0);
     }
 
-    public sealed class Subscription(RadarSession session, Channel<RadarFrame> channel) : IDisposable
+    public sealed class Subscription(RadarSession session, RadarFrameQueue queue) : IDisposable
     {
-        public ChannelReader<RadarFrame> Frames => channel.Reader;
-        public void Dispose() => session.Unsubscribe(channel);
+        public RadarFrameQueue Frames => queue;
+        public void Dispose() => session.Unsubscribe(queue);
     }
 }

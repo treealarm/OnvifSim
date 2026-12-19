@@ -266,7 +266,7 @@ public sealed class CameraStreams(
         }
     }
 
-    private async Task SendRadarFramesAsync(string radarId, ChannelReader<RadarFrame> frames,
+    private async Task SendRadarFramesAsync(string radarId, RadarFrameQueue frames,
         Func<byte[], long, CancellationToken, Task> send, CancellationToken cancellationToken)
     {
         RadarFrame? previous = null;

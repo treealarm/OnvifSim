@@ -453,6 +453,27 @@ public class WorldValidationTests
     }
 
     [Fact]
+    public void AnAircraft_WithAnUnknownKindOrReturnMode_IsRefused()
+    {
+        const string aircraftId = "aircraft-1";
+        var world = DefaultWorld.Create();
+        var aircraft = new AircraftModel { Id = aircraftId, Route = [new Vec3(0, 50, 0)] };
+        world.Aircraft.Add(aircraft);
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort);
+
+        aircraft.Kind = (AircraftKind)99;
+        var kindError = Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        Assert.Contains(aircraftId, kindError.Message);
+        Assert.Contains("kind", kindError.Message, StringComparison.OrdinalIgnoreCase);
+
+        aircraft.Kind = AircraftKind.FixedWing;
+        aircraft.Return = (RouteReturn)99;
+        var returnError = Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        Assert.Contains(aircraftId, returnError.Message);
+        Assert.Contains("return", returnError.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void AStreamPath_IsUniqueAcrossTheWholeWorld()
     {
         var world = DefaultWorld.Create();

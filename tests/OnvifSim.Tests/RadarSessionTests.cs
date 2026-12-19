@@ -260,6 +260,56 @@ public class RadarSessionTests
         Assert.ThrowsAny<Exception>(() => RadarTestSupport.ValidateAgainstSchema(invalid));
     }
 
+    [Fact]
+    public async Task AnUnreadDeletion_IsCarriedIntoTheNextMetadataFrame()
+    {
+        using var dir = new TempDir();
+        var (store, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
+        using var metadata = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        var first = ObjectIds(XmlFrame(await FirstFrameAsync(metadata)));
+        using var video = manager.Subscribe(RadarId, RadarTrack.Video)!;
+
+        store.Update(w => w.Walkers.RemoveAll(w => w.Id == RadarTestSupport.PersonId));
+        // Two ticks pass while the metadata subscriber reads nothing: the first frame has the deletion,
+        // the second replaces it. The deletion must survive in the frame the subscriber finally reads.
+        await NextTickAsync(time, video);
+        await NextTickAsync(time, video);
+
+        var frame = await FirstFrameAsync(metadata);
+        Assert.Equal(1, frame.DeleteCount);
+        var document = XmlFrame(frame);
+        var deleted = Assert.Single(document.Element(RadarTestSupport.Tt + "ObjectTree")!.Elements(RadarTestSupport.Tt + "Delete"));
+        Assert.Equal(RadarTestSupport.PersonId, deleted.Attribute("UUID")!.Value);
+        Assert.Equal(first[RadarTestSupport.PersonId].ToString(), deleted.Attribute("ObjectId")!.Value);
+        Assert.Empty(ObjectIds(document));
+    }
+
+    [Fact]
+    public async Task AnObjectLeavingThePicture_IsDeleted_AndGetsAFreshIdWhenItReturns()
+    {
+        using var dir = new TempDir();
+        var (store, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
+        using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        var first = ObjectIds(XmlFrame(await FirstFrameAsync(subscription)));
+        int originalId = first[RadarTestSupport.PersonId];
+
+        // Still in the world, but far outside the rendered terrain and so outside the picture.
+        store.Update(w => w.Walkers.Single(walker => walker.Id == RadarTestSupport.PersonId).Route =
+            [new GroundPoint(1000, 0), new GroundPoint(1000, 0)]);
+        var left = (await NextTickAsync(time, subscription))[0];
+        var leftDocument = XmlFrame(left);
+        Assert.Empty(ObjectIds(leftDocument));
+        var deleted = Assert.Single(leftDocument.Element(RadarTestSupport.Tt + "ObjectTree")!.Elements(RadarTestSupport.Tt + "Delete"));
+        Assert.Equal(RadarTestSupport.PersonId, deleted.Attribute("UUID")!.Value);
+        Assert.Equal(originalId.ToString(), deleted.Attribute("ObjectId")!.Value);
+
+        // Back in view: the same world UUID returns with a new ObjectId, never the deleted one.
+        store.Update(w => w.Walkers.Single(walker => walker.Id == RadarTestSupport.PersonId).Route =
+            [new GroundPoint(0, 0), new GroundPoint(20, 0)]);
+        var returned = ObjectIds(XmlFrame((await NextTickAsync(time, subscription))[0]));
+        Assert.NotEqual(originalId, returned[RadarTestSupport.PersonId]);
+    }
+
     // Element and attribute names, recursively, without values: the shape a client reads.
     private static string Structure(XElement element) =>
         $"{element.Name.LocalName}(" +
