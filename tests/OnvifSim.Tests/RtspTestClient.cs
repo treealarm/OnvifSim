@@ -78,6 +78,11 @@ public sealed class RtspTestClient : IAsyncDisposable
         }
     }
 
+    // The next interleaved RTP/RTCP packet, whatever its channel: for tests that read two tracks at
+    // once and must not drop packets of the other track.
+    public async Task<(int Channel, byte[] Data)> ReadPacketAsync() =>
+        _interleaved.Count > 0 ? _interleaved.Dequeue() : await ReadInterleavedPacketAsync();
+
     // The RTP packets of the next complete frame on the given channel, starting at a frame boundary.
     // A JPEG frame starts at fragment offset 0 (RFC 2435); an H.264 stream starts at a frame boundary
     // anyway, so for it pass anyPacketStartsFrame.

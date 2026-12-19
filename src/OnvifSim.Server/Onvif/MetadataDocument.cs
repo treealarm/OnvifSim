@@ -130,6 +130,8 @@ public static class MetadataDocument
         const string tt = OnvifNamespaces.Schema;
         writer.WriteStartElement("Object", tt);
         writer.WriteAttributeString("ObjectId", obj.ObjectId.ToString(CultureInfo.InvariantCulture));
+        // The world id is the authoritative identity; the integer ObjectId is the camera tracker's.
+        writer.WriteAttributeString("UUID", obj.ObjectKey);
         writer.WriteStartElement("Appearance", tt);
         WriteShape(writer, obj.Box);
         string type = obj.Kind == DetectionKind.Vehicle ? "Vehicle" : "Human";

@@ -19,8 +19,8 @@ namespace OnvifSim.Onvif;
 // whenever the world changes.
 public sealed class OnvifHost(
     SimOptions options, WorldStore store, SceneState scene, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, CameraNetwork network,
-    DeviceIoController deviceIo, AnalyticsManager analytics, OnvifDispatcher dispatcher, FeedManager feeds, HttpAuthenticator authenticator,
-    RtspServer rtsp, ILoggerFactory loggers) : IHostedService
+    DeviceIoController deviceIo, AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, FeedManager feeds,
+    HttpAuthenticator authenticator, RtspServer rtsp, ILoggerFactory loggers) : IHostedService
 {
     private sealed record Listener(string? RequestedAddress, int RequestedPort, int Port, WebApplication App);
 
@@ -197,7 +197,7 @@ public sealed class OnvifHost(
         var device = camera != null ? OnvifDevice.From(camera) : OnvifDevice.From(radar!);
         if (HttpMethods.IsGet(http.Request.Method) && path.Equals("/onvif/snapshot.jpg", StringComparison.OrdinalIgnoreCase))
         {
-            await SnapshotAsync(http, device, camera);
+            await SnapshotAsync(http, device, camera, radar);
             return;
         }
         if (!HttpMethods.IsPost(http.Request.Method))
@@ -209,11 +209,11 @@ public sealed class OnvifHost(
             ? CameraStreamsModel.EffectiveRtspPort(camera, rtsp.Port)
             : CameraStreamsModel.EffectiveRtspPort(radar!, rtsp.Port);
         await dispatcher.HandleAsync(http, new OnvifRequestContext(device, camera, radar, store, ptz, pullPoints, recordings, deviceIo,
-            analytics, dispatcher, http.Request, rtspPort, feeds.H264Available));
+            analytics, radarSessions, dispatcher, http.Request, rtspPort, feeds.H264Available));
     }
 
     // The URL GetSnapshotUri hands out, protected by the device's users like everything else.
-    private async Task SnapshotAsync(HttpContext http, OnvifDevice device, CameraModel? camera)
+    private async Task SnapshotAsync(HttpContext http, OnvifDevice device, CameraModel? camera, RadarModel? radar)
     {
         if (!authenticator.IsAuthorized(http.Request.Method, http.Request.Headers.Authorization.ToString(), device.Users))
         {
@@ -221,9 +221,8 @@ public sealed class OnvifHost(
             http.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
-        // A radar's synthetic top-down frame is built from the world by RadarSession's renderer in M4;
-        // until then the snapshot is a plain frame of the fixed Radar View size.
-        var jpeg = camera != null ? feeds.Snapshot(camera.Id) : RadarPlaceholder.Value;
+        // A camera's snapshot is its first JPEG stream; a radar's is the synthetic top-down view.
+        var jpeg = camera != null ? feeds.Snapshot(camera.Id) : radar != null ? radarSessions.Snapshot(radar.Id) : null;
         if (jpeg == null)
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -233,17 +232,4 @@ public sealed class OnvifHost(
         http.Response.ContentLength = jpeg.Length;
         await http.Response.Body.WriteAsync(jpeg, http.RequestAborted);
     }
-
-    private static readonly Lazy<byte[]> RadarPlaceholder = new(() =>
-    {
-        var frame = new Rendering.Frame(RadarMedia.Width, RadarMedia.Height);
-        for (int i = 0; i < frame.Rgba.Length; i += 4)
-        {
-            frame.Rgba[i] = 0x16;
-            frame.Rgba[i + 1] = 0x1b;
-            frame.Rgba[i + 2] = 0x20;
-            frame.Rgba[i + 3] = 0xff;
-        }
-        return JpegEncoder.Encode(frame, RadarMedia.Quality);
-    });
 }

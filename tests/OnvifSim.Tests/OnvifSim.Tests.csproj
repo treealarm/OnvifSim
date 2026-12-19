@@ -18,6 +18,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="Schema\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\OnvifSim.Server\OnvifSim.Server.csproj" />
   </ItemGroup>
 </Project>
