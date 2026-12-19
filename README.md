@@ -59,6 +59,34 @@ editor, and put away the ones you no longer use without losing them.
 - Motion events through ONVIF pull points (`tns1:VideoSource/MotionAlarm`,
   `tns1:RuleEngine/CellMotionDetector/Motion`) while someone or a car is in view.
 
+**A virtual radar for ground truth**
+- A radar is an ONVIF analytics device of its own, not a camera. It reports every person walking and
+  every moving car in the world — whatever `detectable` says, behind a house or outside every
+  camera's view — with the world's id in `UUID` (e.g. `walker-1`), an integer `ObjectId` that is not
+  reused while the session lives, and `tt:ObjectTree/tt:Delete` when an object leaves the world.
+- Its fixed Media2 profile **Radar View** carries a synthetic 2D video and metadata in one RTSP
+  stream. `track1` is an orthogonal top-down view of the whole world (Motion JPEG, 1280×720, 10 fps,
+  north up, fixed scale, no zoom): a neutral background, a 50 m grid and the terrain border, people
+  as circles, cars as oriented rectangles with a direction arrow, and small objects boxed by a
+  marker of at least 12 px whose centre stays exact. The picture is a visualization only — the world
+  model is the source of truth — and `BoundingBox` is the rectangle of the marker actually drawn.
+  `GetSnapshotUri` / `/onvif/snapshot.jpg` returns the same view as a JPEG.
+- Each object carries world metres (X east, Y up, Z south) in the `urn:onvifsim` extension
+  `tt:Appearance/tt:Extension/ons:GroundTruth` (`Position`, `Velocity`, `Dimensions`,
+  `Orientation` yaw/pitch/roll), WGS84 in `tt:GeoLocation`, and `tt:Behaviour/Speed` and
+  `tt:Behaviour/Direction` computed from the velocity vector.
+- ONVIF Device, Media2 and Analytics services (`GetSupportedMetadata` with the `urn:onvifsim` type
+  and a deterministic `SampleFrame`), WS-Discovery, and authentication with per-radar users as on
+  cameras.
+- **It publishes metadata in the shape of ONVIF Profile M, but implements only a subset of Profile
+  M's interfaces and is not a Profile M device.** It does not advertise the
+  `onvif://www.onvif.org/Profile/M` scope and leaves the rest of the mandatory set to a later stage:
+  `AddConfiguration`/`RemoveConfiguration`, analytics module and rule CRUD, `SystemReboot`,
+  `GetDiscoveryMode`/`SetDiscoveryMode`, `SetScopes`/`AddScopes`/`RemoveScopes`, the Event service
+  and `ProfileChanged`/`ConfigurationChanged` events, and RTSP over HTTP/HTTPS. `OnvifLib.Probe`
+  discovers the radar and reports its Device, Media2 and Analytics answers; camera-only steps it
+  tries (OSD, analytics modules and rules, DeviceIO) answer `ActionNotSupported`.
+
 **Devices you can wire**
 - A camera carries ONVIF relay outputs and digital inputs, and a wire joins a relay of one camera to
   an input or a lamp of any other: a closed contact closes the input's circuit, which reads active
@@ -98,6 +126,10 @@ editor, and put away the ones you no longer use without losing them.
   when part of that picture looks over the horizon. **Cutaway** opens a building from above.
 - Find every object, camera, road, person and moving car in the contents tree and select it there —
   the reliable way to reach a person only a few pixels tall in the 3D view.
+- Add a virtual radar from the palette; it has no place in the 3D scene, so it is created at once
+  and listed under **Radars** in the contents tree. Its card edits the name, ONVIF and RTSP ports,
+  bind address and users, shows the ONVIF URL and RTSP URI, and describes the fixed **Radar View**
+  profile read-only — the radar has no video settings, no zoom and no 3D marker.
 - Every edit is live, on all streams within a moment; undo and redo; no Save button.
 - Worlds are JSON files you can keep in git; an HTTP API changes them from scripts and tests.
 
@@ -284,8 +316,9 @@ is marked with a dot, so the viewport keeps doing exactly what it did until anot
 - **Select, Move, Rotate**: click anything in the viewport or in the contents tree to select it; drag
   the gizmo to move it (G) or turn it (R), or type exact values in the panel. Delete removes the
   selection, Escape drops it.
-- **Add** trees, houses and offices, rocks, boxes, cars, lamps and fixed or PTZ cameras: pick one and
-  click the ground. **Cutaway**, at the left of the tools row, clips the objects and devices above
+- **Add** trees, houses and offices, rocks, boxes, cars, lamps, fixed or PTZ cameras and a virtual
+  radar: pick a scene object or camera and click the ground; a radar is added at once without a
+  click. **Cutaway**, at the left of the tools row, clips the objects and devices above
   2.5 m so a room can be seen and edited from above; a click above the cut plane goes through to what
   stands behind it.
 - **Draw** roads, people, car routes and building outlines: click the ground point by point and
@@ -371,13 +404,13 @@ port 18180; `npm run e2e` runs the browser test.
 |---|---|
 | `GET /api/world`, `PUT /api/world` | the active world as JSON |
 | `GET /api/worlds`, `POST /api/worlds`, `POST /api/worlds/{name}/activate`, `POST /api/worlds/{name}/trash`, `POST /api/trash/{name}/restore`, `DELETE /api/trash` | the world library; see [Worlds](#worlds) |
-| `PUT`, `DELETE /api/objects/{id}`, `/api/roads/{id}`, `/api/walkers/{id}`, `/api/vehicles/{id}`, `/api/cameras/{id}` | add, replace or remove one object, road, walker, moving car or camera |
+| `PUT`, `DELETE /api/objects/{id}`, `/api/roads/{id}`, `/api/walkers/{id}`, `/api/vehicles/{id}`, `/api/cameras/{id}`, `/api/radars/{id}` | add, replace or remove one object, road, walker, moving car, camera or radar |
 | `PUT /api/terrain`, `PUT /api/environment`, `PUT /api/geo` | the terrain, the sun, sky and fog, or the world's place on the Earth |
 | `PUT /api/cameras/{id}/io` | a camera's relay outputs, digital inputs and the wires leaving its relays |
 | `PUT /api/cameras/{id}/relays/{token}` `{ "active": true }` | energise or release a relay |
 | `PUT`, `DELETE /api/lamps/{id}` | add, replace or remove a lamp of the world |
 | `POST /api/cameras/{id}/ptz/move`, `goto`, `stop`, `home` | drive a PTZ head |
-| `GET /api/events` | server-sent events: `world` (the active world), `worlds` (the library), `world-switched`, `status` (ONVIF and RTSP ports, H.264) and `ptz` (head positions) |
+| `GET /api/events` | server-sent events: `world` (the active world), `worlds` (the library), `world-switched`, `status` (ONVIF and RTSP ports of cameras and radars, H.264) and `ptz` (head positions) |
 | `GET /api/cameras` | camera list |
 | `GET /api/cameras/{id}/snapshot.jpg` | one rendered frame |
 | `GET /api/cameras/{id}/mjpeg` | live Motion JPEG (open it in a browser) |
@@ -413,6 +446,20 @@ are the camera's `users` in the active world file (Digest or Basic; the default 
 camera with no users accepts anyone. Resolution, frame rate and JPEG quality are per camera
 (`video` in the active world file, 640×360 at 10 fps by default).
 
+A virtual radar has one fixed stream of its own, served only on its RTSP port (`rtspPort`; `0` keeps
+the global `--rtsp-port`) at `rtsp://<host>:<port>/<radar id>`, and its path is unique across the
+world together with camera and replay paths. `track1` is its synthetic top-down video (Motion JPEG,
+RTP/JPEG, 1280×720, 10 fps) and `track2` its metadata (`m=application`,
+`vnd.onvif.metadata/90000`), in the same stream; credentials are the radar's `users` (Digest or
+Basic, open when empty). Unlike a camera, the radar has no other profiles, its video settings are
+fixed, and its own RTSP port and bind address apply as on a camera. Players and ffmpeg-based tools
+see an ordinary video stream with a data track:
+
+```bash
+ffprobe rtsp://localhost:8554/radar1
+ffplay rtsp://localhost:8554/radar1
+```
+
 ffmpeg-based players need about 20 frames to start (they measure the frame rate first): ~2 s at the
 default 10 fps, ~7 s at 3 fps. VLC and GStreamer show the first frame at once.
 
@@ -430,6 +477,24 @@ PTZ camera adds its `tt:PTZStatus`.
 The boxes are where the picture draws the objects, and one hidden behind a house, a tree or a hill is
 not reported; a figure shorter than 2.5% of the frame is too small to detect. Clients that do not
 want the track simply do not set it up; ffmpeg shows it as a data stream (`-map 0:d`).
+
+A radar's metadata track carries ground truth for the whole world on the radar's 10 Hz video tick:
+each `tt:Object` has `ObjectId` (an integer unique within the session), `UUID` (the world id, e.g.
+`walker-1`), `Appearance/Shape/BoundingBox` and `CenterOfGravity` in normalized frame coordinates of
+the synthetic view, `Appearance/Class` (`Human` or `Vehicle`), `GeoLocation`, `Behaviour/Speed` and
+`Behaviour/Direction`, and the extension `Appearance/Extension/ons:GroundTruth` in `urn:onvifsim`
+with `Position`, `Velocity`, `Dimensions` (width, height, depth) and `Orientation` (yaw, pitch,
+roll). Coordinates are world metres — X east, Y up, Z south — with `Position` at the centre of the
+object's base. `Direction/@yaw` is the direction of the velocity vector in the device frame: 0° is
+to the right (east), 90° forward (north), normalized to [−180°, 180°]; it is absent while the
+object stands still. An object that leaves the world is reported in `tt:ObjectTree/tt:Delete` with
+its `ObjectId` and `UUID`; if the same `UUID` returns it gets a new `ObjectId`. An `ObjectId` is
+not reused for the life of the session. A document goes out on every tick while there is something
+to report or to delete, and once a second as a heartbeat when the frame is empty.
+`SetSynchronizationPoint` makes the next tick send the full document to every metadata subscriber of
+the radar. Objects come from the world model, not from any camera's view: hidden, distant or
+`detectable: false` entities are included; static objects and parked cars are not. The vendor type
+`ons:GroundTruth` and its sample frame are served by `GetSupportedMetadata`.
 
 ### H.264
 
@@ -523,6 +588,41 @@ WS-Discovery, so ONVIF Device Manager, an NVR or `OnvifLib.Probe --discovery` li
   camera's `users`; `GetSystemDateAndTime`, `GetCapabilities`, `GetServices` and `GetHostname` answer
   without credentials.
 
+**Virtual radar.** A radar is a device kind of its own on its own ONVIF port, allocated after the
+cameras: `--onvif-base-port` + camera count + radar index (`onvifPort` in the active world file
+pins one); `bindAddress` and `rtspPort` work as on a camera. WS-Discovery answers Probes asking for
+`tds:Device` or `dn:NetworkVideoTransmitter` and advertises `Types` `dn:NetworkVideoTransmitter
+tds:Device`, so clients that probe only for NetworkVideoTransmitter find it; its scopes are
+`type/analytics`, hardware, name and location — **no** `Profile/M` and **no**
+`Network_Video_Transmitter`, because the device is not a camera and does not claim Profile M
+conformance. It serves:
+
+- **Device**: `GetDeviceInformation` (model "Simulated virtual radar", hardware `OnvifSim-Radar`),
+  `GetSystemDateAndTime`, `GetServices` (Device, Media2 and Analytics only), `GetServiceCapabilities`,
+  `GetCapabilities` (Device only), scopes, hostname, users, read-only network/DNS/NTP and storage
+  answers. It has no PTZ, Imaging, Events, DeviceIO or Profile G services.
+- **Media2**: one fixed profile `Profile_1` **Radar View** with `VideoSource_1`,
+  `VideoSourceConfig_1`, `VideoEncoder_1` (JPEG 1280×720, 10 fps), `Metadata_1` (analytics on, no
+  PTZ status) and `VideoAnalytics_1`. `GetProfiles`/`GetProfile`, `GetVideoSources`,
+  `GetVideoSourceConfigurations`, `GetVideoEncoderConfigurations`/`Options`,
+  `GetMetadataConfigurations`/`Options`/`Set`, `GetAnalyticsConfigurations`, `GetStreamUri`,
+  `GetSnapshotUri` and `SetSynchronizationPoint` are served. The settings are fixed: writing back
+  the configuration that was read succeeds, while turning analytics off or asking for PTZ status is
+  refused.
+- **Analytics** (ver20): `GetServiceCapabilities` (`SupportedMetadata`) and `GetSupportedMetadata`
+  for the vendor type `ons:GroundTruth` in `urn:onvifsim` — one `MetadataInfo` with a deterministic
+  `SampleFrame` (one `Human`, one `Vehicle`) built by the same writer as the stream; an unknown type
+  gets an empty list.
+- **Authentication** as on a camera: the radar's `users`, WS-Security UsernameToken and HTTP
+  Digest/Basic on ONVIF, Digest/Basic on RTSP. With no users the radar is open — a simulator
+  relaxation, not a Profile M configuration (Profile M requires HTTP Digest and RTSP Digest).
+- **Profile M**: the radar publishes metadata in the shape of Profile M but implements only a
+  subset of its interfaces and is not a Profile M device. Left for a later stage:
+  `AddConfiguration`/`RemoveConfiguration`, analytics module and rule CRUD, `SystemReboot`,
+  `GetDiscoveryMode`/`SetDiscoveryMode`, `SetScopes`/`AddScopes`/`RemoveScopes`, the Event service
+  and `GetServiceCapabilities` Event, `ProfileChanged`/`ConfigurationChanged` events, and RTSP over
+  HTTP/HTTPS. `GetSupportedMetadata` and `SetSynchronizationPoint` are implemented.
+
 XAddrs and stream URIs use the address the client connected to. WS-Discovery advertises the address
 of the route towards the client, or `--advertise-host` (`ONVIFSIM_ADVERTISE_HOST`) when that is not
 reachable from outside, e.g. in a container.
@@ -544,18 +644,24 @@ camera.
 | Port | |
 |---|---|
 | 18180/tcp | editor and API (`--port`, `ONVIFSIM_PORT`) |
-| 8001…/tcp | ONVIF, one port per camera (`--onvif-base-port`, `ONVIFSIM_ONVIF_BASE_PORT`) |
-| 8554/tcp | RTSP for cameras that keep the global port (`--rtsp-port`, `ONVIFSIM_RTSP_PORT`) |
-| camera `rtspPort` | a camera's own RTSP port, when the inspector sets one |
+| 8001…/tcp | ONVIF, one port per camera, then one per radar after the cameras (`--onvif-base-port`, `ONVIFSIM_ONVIF_BASE_PORT`) |
+| 8554/tcp | RTSP for cameras and radars that keep the global port (`--rtsp-port`, `ONVIFSIM_RTSP_PORT`) |
+| camera/radar `rtspPort` | a device's own RTSP port, when the inspector sets one |
 | 6970-6971/udp | RTP and RTCP of every UDP session (`--rtp-port`, `ONVIFSIM_RTP_PORT`) |
 | 3702/udp | WS-Discovery (`--discovery-port`, `ONVIFSIM_DISCOVERY_PORT`; 0 turns it off) |
 
 `--bench` prints render and JPEG timings per camera and resolution, and what drawing the other
 cameras and their fields of view adds.
 
-A camera's `bindAddress` moves its ONVIF listener and RTSP port to that interface; WS-Discovery then
-advertises the same address, IPv6 in brackets. A specific address needs an explicit `rtspPort`, and it
-cannot share a port with a wildcard listener.
+A camera's or radar's `bindAddress` moves its ONVIF listener and RTSP port to that interface;
+WS-Discovery then advertises the same address, IPv6 in brackets. A specific address needs an explicit
+`rtspPort`, and it cannot share a port with a wildcard listener (ONVIF and RTSP endpoints of cameras
+and radars together may not overlap).
+
+Auto-assigned ONVIF ports are positional: a radar takes the port after the last camera, the next
+radar the port after that, and deleting or reordering a device shifts the auto ports that follow.
+An explicit `onvifPort` stays put. The editor always shows the port actually occupied, not just the
+requested one.
 
 ## How it works
 

@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- **A virtual radar publishes the whole world as ground truth.** A radar is an ONVIF analytics
+  device of its own — not a camera, with no place in the 3D scene — added from the editor's **Add**
+  palette and listed under **Radars** in the contents tree. Its card edits the name, ONVIF port
+  (0 takes the next port after the cameras), RTSP port, bind address and users, and shows the ONVIF
+  URL and RTSP URI. Every person walking and every moving car of the world is reported regardless
+  of `detectable`, hiding behind a house or any camera's view; static objects and parked cars are
+  not. A world may consist of radars alone.
+- **Radar View: synthetic 2D video and metadata in one RTSP stream.** The radar's one fixed Media2
+  profile, `Profile_1` “Radar View”, serves Motion JPEG 1280×720 at 10 fps — an orthogonal top-down
+  view of the whole world, north up, fixed scale, no zoom, with a 50 m grid, people as circles,
+  cars as oriented rectangles with a direction arrow and markers of at least 12 px keeping an exact
+  centre — plus an ONVIF metadata track (`track2`, `vnd.onvif.metadata/90000`) built from the same
+  world snapshot and tick as each video frame. `BoundingBox` is the drawn marker's rectangle;
+  `GetSnapshotUri` / `/onvif/snapshot.jpg` returns the same view. The radar's RTSP path is its id on
+  its own port (or the global `--rtsp-port`), authenticated by its `users` with Digest/Basic.
+- **The metadata document identifies objects by world id and carries world coordinates.** Each
+  `tt:Object` has `UUID` = the world id (`walker-1`) and an integer `ObjectId` never reused for the
+  life of the session; an object that leaves gets `tt:ObjectTree/tt:Delete`, and a returning `UUID`
+  gets a new `ObjectId`. The document adds `tt:Behaviour/Speed`, `tt:Behaviour/Direction` (yaw from
+  the velocity vector, absent at rest), `tt:GeoLocation` (WGS84) and the `urn:onvifsim` extension
+  `ons:GroundTruth` with world-metre `Position`, `Velocity`, `Dimensions` and `Orientation`
+  (yaw/pitch/roll). Ticks are 10 Hz while there is something to report or delete, with a one-second
+  heartbeat otherwise; `SetSynchronizationPoint` sends a full document to all subscribers of the
+  session at once. A camera's metadata objects also now carry `UUID` (the world id).
+- **The radar is an ONVIF device in its own right.** Own ONVIF listener after the cameras, WS-
+  Discovery (`Types` `dn:NetworkVideoTransmitter tds:Device`, scopes `type/analytics`, hardware,
+  name, location — no `Profile/M` and no `Network_Video_Transmitter`), Device, Media2 (the fixed
+  “Radar View” profile) and Analytics (`GetSupportedMetadata` with vendor type `ons:GroundTruth`
+  and a deterministic sample frame) services, and camera-style authentication. It publishes
+  metadata **in the shape of ONVIF Profile M but is not a Profile M device**: the mandatory
+  operations `AddConfiguration`/`RemoveConfiguration`, analytics module and rule CRUD,
+  `SystemReboot`, discovery-mode and scope setters, the Event service and
+  `ProfileChanged`/`ConfigurationChanged` events, and RTSP over HTTP/HTTPS remain unimplemented and
+  are documented in the README.
 - **The editor has an About box.** Its button in the header shows the version, the commit the build
   came from and the date the binary was built. The build date is stamped into the assembly when the
   sources change, so an incremental build with nothing to compile keeps the date of the binary it
