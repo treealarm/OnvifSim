@@ -4,6 +4,7 @@ import { AboutDialog } from './panels/AboutDialog';
 import { CameraInspector } from './panels/CameraInspector';
 import { ObjectInspector } from './panels/ObjectInspector';
 import { ObjectTree } from './panels/ObjectTree';
+import { RadarInspector } from './panels/RadarInspector';
 import { RoadInspector, VehicleInspector, WalkerInspector } from './panels/RouteInspectors';
 import { Toolbar } from './panels/Toolbar';
 import { LampInspector, WorldInspector } from './panels/WorldInspector';
@@ -82,6 +83,10 @@ function Inspector() {
   if (selection?.kind === 'camera') {
     const camera = world.cameras.find((c) => c.id === selection.id);
     if (camera) return <CameraInspector key={camera.id} camera={camera} />;
+  }
+  if (selection?.kind === 'radar') {
+    const radar = world.radars.find((r) => r.id === selection.id);
+    if (radar) return <RadarInspector key={radar.id} radar={radar} />;
   }
   if (selection?.kind === 'lamp') {
     const lamp = world.lamps.find((l) => l.id === selection.id);

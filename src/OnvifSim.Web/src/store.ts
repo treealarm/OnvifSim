@@ -29,6 +29,7 @@ import {
   type GroundPoint,
   type Lamp,
   type ObjectType,
+  type Radar,
   type Road,
   type ServerStatus,
   type Terrain,
@@ -41,7 +42,7 @@ import {
   type WorldSwitchSignal,
 } from './model';
 
-export type Selection = { kind: 'object' | 'camera' | 'road' | 'walker' | 'vehicle' | 'lamp'; id: string };
+export type Selection = { kind: 'object' | 'camera' | 'radar' | 'road' | 'walker' | 'vehicle' | 'lamp'; id: string };
 export type Placeable = ObjectType | 'camera.fixed' | 'camera.ptz' | 'lamp';
 export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten';
 export type Drawable = 'road' | 'walker' | 'vehicle' | 'building';
@@ -364,6 +365,7 @@ export async function settleEdits(): Promise<boolean> {
 type Part =
   | { kind: 'object'; id: string; value: WorldObject | null }
   | { kind: 'camera'; id: string; value: CameraModel | null }
+  | { kind: 'radar'; id: string; value: Radar | null }
   | { kind: 'road'; id: string; value: Road | null }
   | { kind: 'walker'; id: string; value: Walker | null }
   | { kind: 'vehicle'; id: string; value: Vehicle | null }
@@ -407,6 +409,8 @@ function currentOf(world: World, part: Part): Part {
       return { ...part, value: world.objects.find((o) => o.id === part.id) ?? null };
     case 'camera':
       return { ...part, value: world.cameras.find((c) => c.id === part.id) ?? null };
+    case 'radar':
+      return { ...part, value: world.radars.find((r) => r.id === part.id) ?? null };
     case 'road':
       return { ...part, value: world.roads.find((r) => r.id === part.id) ?? null };
     case 'walker':
@@ -451,6 +455,8 @@ function applyPart(world: World, part: Part): World {
       return { ...world, objects: upsert(world.objects, part.id, part.value) };
     case 'camera':
       return { ...world, cameras: upsert(world.cameras, part.id, part.value) };
+    case 'radar':
+      return { ...world, radars: upsert(world.radars, part.id, part.value) };
     case 'road':
       return { ...world, roads: upsert(world.roads, part.id, part.value) };
     case 'walker':
@@ -516,6 +522,8 @@ async function sendPart(part: Part): Promise<unknown> {
       return part.value ? api.putObject(part.value) : ignoreMissing(api.deleteObject(part.id));
     case 'camera':
       return part.value ? api.putCamera(part.value) : ignoreMissing(api.deleteCamera(part.id));
+    case 'radar':
+      return part.value ? api.putRadar(part.value) : ignoreMissing(api.deleteRadar(part.id));
     case 'road':
       return part.value ? api.putRoad(part.value) : ignoreMissing(api.deleteRoad(part.id));
     case 'walker':
@@ -602,6 +610,10 @@ export function updateObject(obj: WorldObject) {
 
 export function updateCamera(camera: CameraModel) {
   change({ kind: 'camera', id: camera.id, value: camera });
+}
+
+export function updateRadar(radar: Radar) {
+  change({ kind: 'radar', id: radar.id, value: radar });
 }
 
 // Saves a camera's relay outputs, digital inputs and the wires from its relays in one edit, so a wire
@@ -778,6 +790,23 @@ export async function place(what: Placeable, x: number, z: number) {
       remember({ kind: 'object', id, value: null }, false);
       select({ kind: 'object', id });
     }
+  } catch (error) {
+    showError(error);
+  }
+}
+
+// A virtual radar is added at once, without a click on the ground: it has no position or marker in
+// the scene. Like a camera, it starts with the admin/admin account; more users are edited in its panel.
+export async function createRadar() {
+  const world = useEditor.getState().world;
+  if (!world) return;
+  const taken = [...world.cameras.map((c) => c.id), ...world.radars.map((r) => r.id)];
+  const id = nextId('radar', taken);
+  const name = `Virtual radar ${id.slice('radar'.length)}`;
+  try {
+    await api.putRadar({ id, name, onvifPort: 0, rtspPort: 0, users: [{ username: 'admin', password: 'admin' }] });
+    remember({ kind: 'radar', id, value: null }, false);
+    select({ kind: 'radar', id });
   } catch (error) {
     showError(error);
   }

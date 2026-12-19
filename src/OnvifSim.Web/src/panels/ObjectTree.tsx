@@ -27,6 +27,17 @@ export function ObjectTree({ world }: { world: World }) {
           />
         ))}
       </Group>
+      <Group title="Radars" count={world.radars.length}>
+        {world.radars.map((radar) => (
+          <Row
+            key={radar.id}
+            label={radar.name || radar.id}
+            detail={radar.id}
+            active={isSelected('radar', radar.id)}
+            onClick={() => select({ kind: 'radar', id: radar.id })}
+          />
+        ))}
+      </Group>
       {/* Devices a relay can drive stand in the world like objects, so they are found the same way. */}
       <Group title="Lamps" count={world.lamps.length}>
         {world.lamps.map((lamp) => (

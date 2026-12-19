@@ -50,6 +50,8 @@ export function focusPoint(world: World, selection: Selection): FocusTarget | nu
     const pose = routePoseAt(car.route, car.speed, car.return, Date.now());
     return { point: [pose.x, ground(pose.x, pose.z) + car.height / 2, pose.z], distance: 20 };
   }
+  // A radar has no place or marker in the world to fly to.
+  if (selection.kind === 'radar') return null;
   const road = world.roads.find((r) => r.id === selection.id);
   if (!road || road.points.length === 0) return null;
   const x = road.points.reduce((sum, p) => sum + p.x, 0) / road.points.length;

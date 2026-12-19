@@ -341,7 +341,7 @@ export interface CameraModel {
   rtspPort: number;
   // The camera's streams. Absent keeps the legacy pair built from video and h264.
   streams?: StreamModel[] | null;
-  users: { username: string; password: string }[];
+  users: User[];
   // How far back the camera's own recording (Profile G replay) reaches, in hours.
   recordingRetentionHours: number;
 }
@@ -378,6 +378,27 @@ export const viewColors = ['#35b6ff', '#ff9f1c', '#e15cff', '#ffd23f', '#ff5d5d'
 export const viewColorOf = (camera: CameraModel, index: number) =>
   camera.color ?? viewColors[index % viewColors.length];
 
+export interface User {
+  username: string;
+  password: string;
+}
+
+// A virtual radar: an ONVIF device of the world that publishes the world's people and cars as
+// metadata with a synthetic top-down video view. It has no place in 3D, so its settings are all its
+// own: id, name, ports, bind address and users.
+export interface Radar {
+  id: string;
+  name: string;
+  // 0 means automatic: after every camera, in radar order.
+  onvifPort: number;
+  // The address the radar listens on; null or absent is every interface.
+  bindAddress?: string | null;
+  // 0 uses the simulator's global RTSP port.
+  rtspPort: number;
+  // No users: the radar asks for no credentials.
+  users: User[];
+}
+
 export interface World {
   version: number;
   geo: Geo;
@@ -388,6 +409,7 @@ export interface World {
   walkers: Walker[];
   vehicles: Vehicle[];
   cameras: CameraModel[];
+  radars: Radar[];
   // Lamps a relay drives: actuators standing in the world, not parts of a camera.
   lamps: Lamp[];
   wires: Wire[];
@@ -401,6 +423,9 @@ export interface ServerStatus {
   h264: boolean;
   // Null for a camera whose port could not be opened.
   onvifPorts: Partial<Record<string, number | null>>;
+  // The ports each radar's ONVIF and RTSP listeners actually use; null when one could not be opened.
+  radarPorts: Partial<Record<string, number | null>>;
+  radarRtspPorts: Partial<Record<string, number | null>>;
 }
 
 // The worlds in the data directory, as GET /api/worlds and the "worlds" event carry them.

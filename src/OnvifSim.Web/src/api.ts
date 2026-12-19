@@ -9,6 +9,7 @@ import {
   type Lamp,
   type PtzPosition,
   type PtzSettings,
+  type Radar,
   type Road,
   type Terrain,
   type Vehicle,
@@ -20,6 +21,7 @@ import {
 // What PUT takes: anything left out gets the server's default.
 export type ObjectDraft = Partial<WorldObject> & Pick<WorldObject, 'id'>;
 export type CameraDraft = Omit<Partial<CameraModel>, 'ptz'> & Pick<CameraModel, 'id'> & { ptz?: Partial<PtzSettings> | null };
+export type RadarDraft = Partial<Radar> & Pick<Radar, 'id'>;
 
 // What the ground map cache says it covers, and the credit it needs.
 export interface MapMeta {
@@ -116,6 +118,8 @@ export const api = {
   putCamera: (camera: CameraDraft) =>
     send('PUT', `/api/cameras/${encodeURIComponent(camera.id)}`, camera),
   deleteCamera: (id: string) => send('DELETE', `/api/cameras/${encodeURIComponent(id)}`),
+  putRadar: (radar: RadarDraft) => send('PUT', `/api/radars/${encodeURIComponent(radar.id)}`, radar),
+  deleteRadar: (id: string) => send('DELETE', `/api/radars/${encodeURIComponent(id)}`),
   // Relays, inputs and wires are saved apart from the camera: their state changes on its own, and a
   // wire reaches another camera's input.
   putCameraIo: (id: string, io: CameraIo) => send('PUT', `/api/cameras/${encodeURIComponent(id)}/io`, io),

@@ -1,6 +1,7 @@
 import { LinksDialog } from './LinksDialog';
 import {
   cancelDrawing,
+  createRadar,
   disableRealWorld,
   enableRealWorld,
   finishCourtyard,
@@ -166,6 +167,11 @@ export function Toolbar() {
             {placeables.map((p) => (
               <ToolButton current={tool} key={p.what} value={{ kind: 'place', what: p.what }} label={p.label} />
             ))}
+            {/* A virtual radar has no position or marker in the scene, so it is added at once rather
+                than as a tool waiting for a click on the ground. */}
+            <button type="button" onClick={() => void createRadar()} title="Add a virtual radar device">
+              Virtual radar
+            </button>
           </div>
         )}
         {palette === 'map' && (

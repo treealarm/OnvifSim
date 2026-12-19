@@ -392,6 +392,104 @@ test('a camera listens where the inspector says', async ({ page, request }) => {
   }
 });
 
+test('a virtual radar is added, edited and removed in the editor', async ({ page, request }) => {
+  await openEditor(page);
+  const radarId = 'radar1';
+  const initialName = 'Virtual radar 1';
+  const editedName = 'E2E radar';
+  try {
+    // A radar has no place in the scene: the palette adds it at once, without a click on the ground.
+    await openGroup(page, 'Add');
+    await page.getByRole('button', { name: 'Virtual radar', exact: true }).click();
+    const heading = page.getByRole('heading', { level: 2 });
+    await expect(heading).toContainText(initialName);
+    await expect(heading.locator('span')).toHaveText(radarId);
+    await expect.poll(async () => (await radarById(request, radarId))?.name).toBe(initialName);
+    const created = await radarById(request, radarId);
+    expect(created?.onvifPort).toBe(0);
+    expect(created?.rtspPort).toBe(0);
+    expect(created?.users.map((user) => user.username)).toEqual(['admin']);
+    await expect(page.locator('.tree').getByRole('button', { name: new RegExp(initialName) })).toBeVisible();
+
+    // The address block shows the ports actually bound: the ONVIF endpoint and the RTSP URI, with no
+    // credentials slipped into it.
+    const addresses = page.locator('.inspector .addresses');
+    const initial = await radarPorts(page, radarId);
+    await expect(addresses).toContainText(`http://localhost:${initial.onvif}/onvif/device_service`);
+    await expect(addresses).toContainText(`rtsp://localhost:${initial.rtsp}/${radarId}`);
+    await expect(addresses).not.toContainText('@');
+    await expect(page.locator('.inspector')).toContainText('Radar View');
+    await expect(page.locator('.inspector')).toContainText('1280 × 720');
+
+    await page.getByLabel('Name', { exact: true }).fill(editedName);
+    await expect.poll(async () => (await radarById(request, radarId))?.name).toBe(editedName);
+
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    await setNumber(page, 'ONVIF port (0: auto)', port);
+    await expect.poll(async () => (await radarById(request, radarId))?.onvifPort).toBe(port);
+    await expect(addresses).toContainText(`http://localhost:${port}/onvif/device_service`);
+    expect((await radarPorts(page, radarId)).onvif).toBe(port);
+
+    // Users are edited in the same dialog as a camera's.
+    await page.getByRole('button', { name: 'Manage users…', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Radar users' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Add user', exact: true }).click();
+    await dialog.getByLabel('User', { exact: true }).last().fill('operator');
+    await dialog.getByLabel('Password', { exact: true }).last().fill('secret');
+    await dialog.getByRole('button', { name: 'Save users', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(async () => (await radarById(request, radarId))?.users.map((user) => user.username)).toEqual(['admin', 'operator']);
+    await expect(page.locator('.inspector')).toContainText('Users: admin, operator');
+
+    await page.getByRole('button', { name: 'Delete radar', exact: true }).click();
+    await expect.poll(async () => await radarById(request, radarId)).toBeUndefined();
+    await expect(page.locator('.tree').locator('details.tree-group', { hasText: 'Radars' })).toContainText('None');
+  } finally {
+    await request.delete(`/api/radars/${radarId}`);
+  }
+});
+
+test('undo and redo step through a radar creation, edit and deletion', async ({ page, request }) => {
+  await openEditor(page);
+  const radarId = 'radar1';
+  const editedName = 'Undo radar';
+  try {
+    await openGroup(page, 'Add');
+    await page.getByRole('button', { name: 'Virtual radar', exact: true }).click();
+    const heading = page.getByRole('heading', { level: 2 });
+    await expect(heading).toContainText('Virtual radar 1');
+
+    await page.getByLabel('Name', { exact: true }).fill(editedName);
+    await expect.poll(async () => (await radarById(request, radarId))?.name).toBe(editedName);
+
+    await page.getByRole('button', { name: 'Delete radar', exact: true }).click();
+    await expect.poll(async () => await radarById(request, radarId)).toBeUndefined();
+
+    // Undo brings the deleted radar back with its settings.
+    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    const redo = page.getByRole('button', { name: 'Redo', exact: true });
+    await undo.click();
+    await expect.poll(async () => (await radarById(request, radarId))?.name).toBe(editedName);
+
+    // Select it again and edit it anew; Undo and Redo walk the new edit back and forth.
+    await page.locator('.tree').getByRole('button', { name: new RegExp(editedName) }).click();
+    await expect(heading).toContainText(editedName);
+    await page.waitForTimeout(1100);
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    await setNumber(page, 'ONVIF port (0: auto)', port);
+    await expect.poll(async () => (await radarById(request, radarId))?.onvifPort).toBe(port);
+
+    await undo.click();
+    await expect.poll(async () => (await radarById(request, radarId))?.onvifPort).toBe(0);
+    await redo.click();
+    await expect.poll(async () => (await radarById(request, radarId))?.onvifPort).toBe(port);
+    expect((await radarById(request, radarId))?.name).toBe(editedName);
+  } finally {
+    await request.delete(`/api/radars/${radarId}`);
+  }
+});
+
 test('creating and switching a world clears the edit history', async ({ page, request }) => {
   await openEditor(page);
   await placeOnGround(page, 'Rock');
@@ -925,6 +1023,10 @@ async function world(request: APIRequestContext) {
       relayOutputs?: { token: string }[]; digitalInputs?: { token: string }[];
       users?: { username: string; password: string }[];
     }[];
+    radars: {
+      id: string; name: string; onvifPort: number; bindAddress?: string | null; rtspPort: number;
+      users: { username: string; password: string }[];
+    }[];
     objects: {
       id: string; type: string; plate?: string | null; position: { x: number; z: number };
       points?: GroundPoint[]; holes?: GroundPoint[][]; openings?: Opening[]; sourceOsm?: string | null;
@@ -944,6 +1046,41 @@ async function cameraById(request: APIRequestContext, id: string) {
 
 async function cameraOf(request: APIRequestContext, id: string) {
   return (await world(request)).cameras.find((c) => c.id === id);
+}
+
+async function radarById(request: APIRequestContext, id: string) {
+  return (await world(request)).radars.find((r) => r.id === id);
+}
+
+interface RadarStatus {
+  radarPorts: Record<string, number | null>;
+  radarRtspPorts: Record<string, number | null>;
+}
+
+// The ports the server has actually bound are published only on its event stream; wait until this
+// radar's ONVIF and RTSP ports are both there.
+async function radarPorts(page: Page, radarId: string): Promise<{ onvif: number; rtsp: number }> {
+  return await page.evaluate(
+    (id) =>
+      new Promise<{ onvif: number; rtsp: number }>((resolve, reject) => {
+        const events = new EventSource('/api/events');
+        const timer = setTimeout(() => {
+          events.close();
+          reject(new Error(`no status event with ports for radar ${id}`));
+        }, 15_000);
+        events.addEventListener('status', (event) => {
+          const status = JSON.parse((event as MessageEvent).data) as RadarStatus;
+          const onvif = status.radarPorts?.[id];
+          const rtsp = status.radarRtspPorts?.[id];
+          if (typeof onvif === 'number' && typeof rtsp === 'number') {
+            clearTimeout(timer);
+            events.close();
+            resolve({ onvif, rtsp });
+          }
+        });
+      }),
+    radarId,
+  );
 }
 
 async function objectAt(request: APIRequestContext, x: number, z: number) {
