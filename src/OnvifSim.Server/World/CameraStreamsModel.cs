@@ -52,7 +52,10 @@ public static class CameraStreamsModel
     }
 
     public static int EffectiveRtspPort(CameraModel camera, int defaultPort) =>
-        camera.RtspPort != 0 ? camera.RtspPort : defaultPort;
+        DeviceEndpoints.EffectiveRtspPort(camera.RtspPort, defaultPort);
+
+    public static int EffectiveRtspPort(RadarModel radar, int defaultPort) =>
+        DeviceEndpoints.EffectiveRtspPort(radar.RtspPort, defaultPort);
 
     public static string ReplayPath(CameraModel camera) => camera.Id + "/replay";
 }

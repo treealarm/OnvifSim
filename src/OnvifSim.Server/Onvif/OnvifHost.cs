@@ -73,13 +73,19 @@ public sealed class OnvifHost(
     // The port a camera asks for: its own, or the next one after the base port in camera order.
     // 0 lets the OS pick, which the tests use.
     public static int RequestedPort(WorldModel world, CameraModel camera, int basePort) =>
-        camera.OnvifPort != 0 ? camera.OnvifPort
-        : basePort == 0 ? 0
-        : basePort + world.Cameras.IndexOf(camera);
+        DeviceEndpoints.RequestedOnvifPort(world, camera, basePort);
+
+    // The same for a radar: its own, or the next one after every camera's.
+    public static int RequestedPort(WorldModel world, RadarModel radar, int basePort) =>
+        DeviceEndpoints.RequestedOnvifPort(world, radar, basePort);
 
     // The address a camera asks for; null or empty is every interface.
     public static string? RequestedAddress(CameraModel camera) =>
-        string.IsNullOrWhiteSpace(camera.BindAddress) ? null : camera.BindAddress.Trim();
+        DeviceEndpoints.RequestedAddress(camera.BindAddress);
+
+    // The same for a radar.
+    public static string? RequestedAddress(RadarModel radar) =>
+        DeviceEndpoints.RequestedAddress(radar.BindAddress);
 
     // Called inside the store's lock: hand the work off, and let the reconcile read the latest world.
     private void OnWorldChanged(WorldModel world) => _ = ReconcileAsync();

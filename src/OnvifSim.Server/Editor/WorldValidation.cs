@@ -45,9 +45,9 @@ public static partial class WorldValidation
         foreach (var road in world.Roads) CheckRoad(road);
         RequireUnique(world.Roads.Select(r => r.Id), "Road id");
         foreach (var walker in world.Walkers) CheckWalker(walker);
-        RequireUnique(world.Walkers.Select(w => w.Id), "Walker id");
         foreach (var vehicle in world.Vehicles) CheckVehicle(vehicle);
-        RequireUnique(world.Vehicles.Select(v => v.Id), "Vehicle id");
+        // The world id becomes the object's UUID, so walkers and vehicles share one namespace.
+        RequireUnique(world.Walkers.Select(w => w.Id).Concat(world.Vehicles.Select(v => v.Id)), "Tracked entity id");
         foreach (var camera in world.Cameras)
         {
             CheckCamera(camera);
@@ -55,7 +55,10 @@ public static partial class WorldValidation
                 Require(world.Vehicles.Any(v => string.Equals(v.Id, camera.MountedOnVehicleId, StringComparison.OrdinalIgnoreCase)),
                     $"Camera {camera.Id}: no vehicle with id '{camera.MountedOnVehicleId}'.");
         }
-        RequireUnique(world.Cameras.Select(c => c.Id), "Camera id");
+        foreach (var radar in world.Radars) CheckRadar(radar);
+        // Cameras and radars are ONVIF devices of one world: their ids address both devices and
+        // RTSP paths, so they are unique together.
+        RequireUnique(world.Cameras.Select(c => c.Id).Concat(world.Radars.Select(r => r.Id)), "Device id");
         CheckLamps(world);
         CheckStreams(world);
         CheckWires(world);
@@ -246,15 +249,7 @@ public static partial class WorldValidation
             $"Camera {id}: position and orientation must be finite.");
         Require(camera.HFov is >= 1 and <= 170, $"Camera {id}: field of view {camera.HFov} is outside 1..170.");
         Require(camera.OnvifPort is >= 0 and <= 65535, $"Camera {id}: ONVIF port {camera.OnvifPort} is outside 0..65535.");
-        string? bindAddress = string.IsNullOrWhiteSpace(camera.BindAddress) ? null : camera.BindAddress.Trim();
-        if (bindAddress != null)
-        {
-            Require(IPAddress.TryParse(bindAddress, out var address),
-                $"Camera {id}: bind address '{bindAddress}' is not an IP address.");
-            Require(!address!.Equals(IPAddress.Any) && !address.Equals(IPAddress.IPv6Any),
-                $"Camera {id}: leave the bind address empty to listen on every interface.");
-            Require(camera.RtspPort != 0, $"Camera {id}: set an RTSP port when binding a specific address.");
-        }
+        CheckBindAddress($"Camera {id}", camera.BindAddress, camera.RtspPort);
         Require(camera.RtspPort is >= 0 and <= 65535, $"Camera {id}: RTSP port {camera.RtspPort} is outside 0..65535.");
         Require(camera.RecordingRetentionHours is >= 1 and <= 8760,
             $"Camera {id}: recording retention {camera.RecordingRetentionHours} h is outside 1..8760 (a year).");
@@ -275,15 +270,46 @@ public static partial class WorldValidation
         Require(new[] { imaging.Brightness, imaging.Contrast, imaging.ColorSaturation }.All(v => v is >= 0 and <= 100),
             $"Camera {id}: brightness, contrast and saturation must be within 0..100.");
 
-        foreach (var user in camera.Users)
-            Require(user.Username.Length > 0, $"Camera {id}: a user has no name.");
-        RequireUnique(camera.Users.Select(u => u.Username), $"Camera {id}: user name");
+        CheckUsers($"Camera {id}", camera.Users);
 
         if (camera.Kind == CameraKind.Ptz)
         {
             Require(camera.Ptz != null, $"Camera {id} is a PTZ camera without PTZ settings.");
             CheckPtz(id, camera.Ptz!);
         }
+    }
+
+    // A radar is an ONVIF device of the world, not a camera: its id and users follow the same rules,
+    // and its endpoints take part in the world's endpoint checks beside the cameras'.
+    private static void CheckRadar(RadarModel radar)
+    {
+        string id = radar.Id;
+        Require(TokenPattern().IsMatch(id), $"Radar id '{id}' must be 1..32 letters, digits, '-' or '_'.");
+        Require(radar.Name is { Length: <= 64 }, $"Radar {id}: the name must be at most 64 characters.");
+        Require(radar.OnvifPort is >= 0 and <= 65535, $"Radar {id}: ONVIF port {radar.OnvifPort} is outside 0..65535.");
+        CheckBindAddress($"Radar {id}", radar.BindAddress, radar.RtspPort);
+        Require(radar.RtspPort is >= 0 and <= 65535, $"Radar {id}: RTSP port {radar.RtspPort} is outside 0..65535.");
+        CheckUsers($"Radar {id}", radar.Users);
+    }
+
+    // An explicit bind address must be one concrete IP; a specific address needs an RTSP port of its
+    // own, because the global one listens on every interface.
+    private static void CheckBindAddress(string where, string? bind, int rtspPort)
+    {
+        string? bindAddress = string.IsNullOrWhiteSpace(bind) ? null : bind.Trim();
+        if (bindAddress == null) return;
+        Require(IPAddress.TryParse(bindAddress, out var address),
+            $"{where}: bind address '{bindAddress}' is not an IP address.");
+        Require(!address!.Equals(IPAddress.Any) && !address.Equals(IPAddress.IPv6Any),
+            $"{where}: leave the bind address empty to listen on every interface.");
+        Require(rtspPort != 0, $"{where}: set an RTSP port when binding a specific address.");
+    }
+
+    private static void CheckUsers(string where, List<UserModel> users)
+    {
+        foreach (var user in users)
+            Require(user.Username.Length > 0, $"{where}: a user has no name.");
+        RequireUnique(users.Select(u => u.Username), $"{where}: user name");
     }
 
     // Relay outputs and digital inputs: tokens address them in URLs and in ONVIF requests, so they are
@@ -380,6 +406,8 @@ public static partial class WorldValidation
             }
             ClaimPath(paths, CameraStreamsModel.ReplayPath(camera), $"Camera {camera.Id}: replay");
         }
+        foreach (var radar in world.Radars)
+            ClaimPath(paths, DeviceEndpoints.RadarPath(radar), $"Radar {radar.Id}");
     }
 
     private static void CheckStream(CameraModel camera, StreamModel stream)
@@ -420,37 +448,61 @@ public static partial class WorldValidation
     }
 
     // One ONVIF listener and one RTSP listener may share a port only when both bind the same address:
-    // the wildcard occupies the port, so a specific address cannot be added beside it.
+    // the wildcard occupies the port, so a specific address cannot be added beside it. Cameras and
+    // radars are one pool of devices: their ONVIF endpoints are unique and never collide with an
+    // RTSP endpoint, while several RTSP streams may share a port because paths tell them apart.
     private static void CheckEndpoints(WorldModel world, int onvifBasePort, int defaultRtspPort)
     {
         const string wildcard = "*";
-        string AddressOf(CameraModel camera) =>
-            string.IsNullOrWhiteSpace(camera.BindAddress) ? wildcard : IPAddress.Parse(camera.BindAddress.Trim()).ToString();
+        string AddressOf(string? bindAddress) =>
+            string.IsNullOrWhiteSpace(bindAddress) ? wildcard : IPAddress.Parse(bindAddress.Trim()).ToString();
 
-        var onvif = world.Cameras
-            .Select(camera => (Address: AddressOf(camera), Port: OnvifHost.RequestedPort(world, camera, onvifBasePort), camera.Id))
-            .Where(endpoint => endpoint.Port != 0)
+        var devices = world.Cameras
+            .Select(camera => new Endpoint(camera.Id, AddressOf(camera.BindAddress),
+                OnvifHost.RequestedPort(world, camera, onvifBasePort), camera.OnvifPort == 0,
+                CameraStreamsModel.EffectiveRtspPort(camera, defaultRtspPort)))
+            .Concat(world.Radars
+                .Select(radar => new Endpoint(radar.Id, AddressOf(radar.BindAddress),
+                    OnvifHost.RequestedPort(world, radar, onvifBasePort), radar.OnvifPort == 0,
+                    CameraStreamsModel.EffectiveRtspPort(radar, defaultRtspPort))))
             .ToList();
-        foreach (var group in onvif.GroupBy(endpoint => (endpoint.Address, endpoint.Port)).Where(group => group.Count() > 1))
+
+        // Port 0 asks the OS for an ephemeral port, so it takes part in no conflict.
+        var onvif = devices.Where(device => device.OnvifPort != 0).ToList();
+        var rtsp = devices.Where(device => device.RtspPort != 0).ToList();
+
+        if (onvifBasePort != 0)
+            foreach (var device in devices.Where(device => device.OnvifAutomatic))
+                Require(device.OnvifPort is >= 0 and <= 65535,
+                    $"Device {device.Id}: automatic ONVIF port {device.OnvifPort} is outside 0..65535.");
+
+        foreach (var group in onvif.GroupBy(endpoint => (endpoint.Address, endpoint.OnvifPort)).Where(group => group.Count() > 1))
             throw new InvalidWorldException(
-                $"ONVIF endpoint {Describe(group.Key.Address, group.Key.Port)} is used by cameras {string.Join(", ", group.Select(e => e.Id))}.");
-        foreach (var group in onvif.GroupBy(endpoint => endpoint.Port))
+                $"ONVIF endpoint {Describe(group.Key.Address, group.Key.OnvifPort)} is used by {string.Join(", ", group.Select(e => e.Id))}.");
+        foreach (var group in onvif.GroupBy(endpoint => endpoint.OnvifPort))
         {
             var addresses = group.Select(endpoint => endpoint.Address).Distinct().ToList();
             Require(addresses.Count == 1 || !addresses.Contains(wildcard),
                 $"ONVIF port {group.Key} is asked for both on every interface and on a specific address.");
         }
 
-        var rtsp = world.Cameras
-            .Select(camera => (Address: AddressOf(camera), Port: CameraStreamsModel.EffectiveRtspPort(camera, defaultRtspPort)))
-            .ToList();
-        foreach (var group in rtsp.GroupBy(endpoint => endpoint.Port))
+        foreach (var group in rtsp.GroupBy(endpoint => endpoint.RtspPort))
         {
             var addresses = group.Select(endpoint => endpoint.Address).Distinct().ToList();
             Require(addresses.Count == 1 || !addresses.Contains(wildcard),
                 $"RTSP port {group.Key} is asked for both on every interface and on a specific address.");
         }
+
+        foreach (var onvifDevice in onvif)
+        {
+            var clash = rtsp.FirstOrDefault(rtspDevice => rtspDevice.RtspPort == onvifDevice.OnvifPort
+                && (rtspDevice.Address == onvifDevice.Address || rtspDevice.Address == wildcard || onvifDevice.Address == wildcard));
+            Require(clash == null,
+                $"ONVIF port {onvifDevice.OnvifPort} of {onvifDevice.Id} conflicts with the RTSP port of {clash?.Id}.");
+        }
     }
+
+    private sealed record Endpoint(string Id, string Address, int OnvifPort, bool OnvifAutomatic, int RtspPort);
 
     private static string Describe(string address, int port) => address == "*" ? $"*:{port}" : $"{address}:{port}";
 

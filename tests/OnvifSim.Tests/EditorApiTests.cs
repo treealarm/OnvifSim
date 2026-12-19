@@ -332,6 +332,68 @@ public class EditorApiTests(SimFactory factory) : IClassFixture<SimFactory>
     }
 
     [Fact]
+    public async Task Radars_AreAddedReplacedAndDeleted_ByTheirId()
+    {
+        var client = factory.CreateClient();
+        const string radarId = "test-radar";
+        const string radarName = "test radar";
+        const string renamed = "renamed radar";
+        try
+        {
+            var put = await client.PutAsync($"/api/radars/{radarId}", Json(new { name = radarName }));
+            Assert.Equal(HttpStatusCode.NoContent, put.StatusCode);
+            Assert.Equal(radarName, Store.Current.Radars.Single(r => r.Id == radarId).Name);
+
+            var replace = await client.PutAsync($"/api/radars/{radarId}", Json(new { name = renamed }));
+            Assert.Equal(HttpStatusCode.NoContent, replace.StatusCode);
+            Assert.Equal(renamed, Assert.Single(Store.Current.Radars, r => r.Id == radarId).Name);
+
+            var invalid = await client.PutAsync($"/api/radars/{radarId}", Json(new { bindAddress = "127.0.0.1" }));
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            Assert.Contains("RTSP port", await ReasonOf(invalid));
+            Assert.Equal(renamed, Store.Current.Radars.Single(r => r.Id == radarId).Name);
+
+            Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/radars/{radarId}")).StatusCode);
+            Assert.DoesNotContain(Store.Current.Radars, r => r.Id == radarId);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.DeleteAsync($"/api/radars/{radarId}")).StatusCode);
+        }
+        finally
+        {
+            await client.DeleteAsync($"/api/radars/{radarId}");
+        }
+    }
+
+    [Fact]
+    public async Task Events_ReportThePortsOfRadars()
+    {
+        var client = factory.CreateClient();
+        const string radarId = "test-radar-ports";
+        await client.PutAsync($"/api/radars/{radarId}", Json(new { name = "test radar" }));
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var response = await client.GetAsync("/api/events", HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cts.Token));
+
+            JsonElement? status = null;
+            string? name = null;
+            while (status == null && await reader.ReadLineAsync(cts.Token) is { } line)
+            {
+                if (line.StartsWith("event: ")) name = line["event: ".Length..];
+                else if (line.StartsWith("data: ") && name == "status") status = JsonDocument.Parse(line["data: ".Length..]).RootElement;
+            }
+
+            Assert.NotNull(status);
+            Assert.True(status.Value.GetProperty("radarPorts").TryGetProperty(radarId, out _));
+            Assert.True(status.Value.GetProperty("radarRtspPorts").TryGetProperty(radarId, out _));
+        }
+        finally
+        {
+            await client.DeleteAsync($"/api/radars/{radarId}");
+        }
+    }
+
+    [Fact]
     public async Task TheGeoOrigin_IsEditedAsAWhole()
     {
         var client = factory.CreateClient();
@@ -492,6 +554,212 @@ public class WorldValidationTests
         cam2.RtspPort = 8601;
 
         WorldValidation.Check(world, onvifBasePort: 8001, defaultRtspPort: 8554);
+    }
+
+    private const string RadarId = "radar1";
+    private const string SecondRadarId = "radar2";
+    private const string CameraId = "cam1";
+    private const int OnvifBasePort = 8001;
+    private const int DefaultRtspPort = 8554;
+
+    [Fact]
+    public void ACameraAndARadar_CannotShareAnId()
+    {
+        var world = DefaultWorld.Create();
+        world.Radars.Add(new RadarModel { Id = CameraId });
+
+        var error = Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        Assert.Contains(CameraId, error.Message);
+    }
+
+    [Fact]
+    public void AWalkerAndAVehicle_CannotShareAnId()
+    {
+        var world = DefaultWorld.Create();
+        const string sharedId = "w1";
+        world.Vehicles.Add(new VehicleModel { Id = sharedId, Route = [new GroundPoint(0, 0)] });
+
+        var error = Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        Assert.Contains(sharedId, error.Message);
+    }
+
+    [Fact]
+    public void ARadar_MustHaveASafeId_AShortName_ValidPortsAndUniqueUsers()
+    {
+        var world = DefaultWorld.Create();
+        var radar = new RadarModel { Id = RadarId };
+        world.Radars.Add(radar);
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort);
+
+        radar.Id = "bad.id";
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.Id = RadarId;
+
+        radar.Name = new string('a', 65);
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.Name = new string('a', 64);
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort);
+        radar.Name = "Virtual radar";
+
+        radar.OnvifPort = 65536;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.OnvifPort = -1;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.OnvifPort = 0;
+
+        radar.RtspPort = 65536;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.RtspPort = -1;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.RtspPort = 0;
+
+        radar.Users = [new UserModel { Username = "" }];
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.Users = [new UserModel { Username = "admin" }, new UserModel { Username = "ADMIN" }];
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        radar.Users = [];
+
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort);
+    }
+
+    [Fact]
+    public void AnAutomaticOnvifPort_Beyond65535_IsRefused()
+    {
+        var world = DefaultWorld.CreateEmpty();
+        world.Radars.Add(new RadarModel { Id = RadarId });
+        world.Radars.Add(new RadarModel { Id = SecondRadarId });
+        const int lastPort = 65535;
+
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: lastPort));
+
+        world.Radars.RemoveAt(1);
+        WorldValidation.Check(world, onvifBasePort: lastPort);
+    }
+
+    [Fact]
+    public void ARadarOnvifPort_CannotClashWithACameraOrAnotherRadar()
+    {
+        var world = DefaultWorld.Create();
+        var radar = new RadarModel { Id = RadarId, OnvifPort = OnvifBasePort };
+        world.Radars.Add(radar);
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+
+        radar.OnvifPort = OnvifBasePort + world.Cameras.Count;
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort);
+
+        world.Radars.Add(new RadarModel { Id = SecondRadarId, OnvifPort = radar.OnvifPort });
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+    }
+
+    [Fact]
+    public void AnOnvifPort_CannotClashWithAnRtspPort()
+    {
+        // A radar's ONVIF port against the cameras' RTSP port.
+        var radarOnvif = DefaultWorld.Create();
+        radarOnvif.Radars.Add(new RadarModel { Id = RadarId, OnvifPort = DefaultRtspPort });
+        Assert.Throws<InvalidWorldException>(() =>
+            WorldValidation.Check(radarOnvif, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort));
+
+        // A camera's ONVIF port against a radar's RTSP port.
+        var radarRtsp = DefaultWorld.Create();
+        radarRtsp.Radars.Add(new RadarModel { Id = RadarId, RtspPort = OnvifBasePort });
+        Assert.Throws<InvalidWorldException>(() =>
+            WorldValidation.Check(radarRtsp, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort));
+
+        // Two cameras.
+        var cameras = DefaultWorld.Create();
+        const int sharedPort = 8321;
+        cameras.Cameras.Single(c => c.Id == CameraId).OnvifPort = sharedPort;
+        cameras.Cameras.Single(c => c.Id == "cam2").RtspPort = sharedPort;
+        Assert.Throws<InvalidWorldException>(() =>
+            WorldValidation.Check(cameras, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort));
+
+        // Two radars.
+        var radars = DefaultWorld.Create();
+        radars.Radars.Add(new RadarModel { Id = RadarId, OnvifPort = sharedPort });
+        radars.Radars.Add(new RadarModel { Id = SecondRadarId, RtspPort = sharedPort });
+        Assert.Throws<InvalidWorldException>(() =>
+            WorldValidation.Check(radars, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort));
+    }
+
+    [Fact]
+    public void ARadarBindAddress_NeedsAnIpAndAnExplicitRtspPort()
+    {
+        var world = DefaultWorld.Create();
+        var radar = new RadarModel { Id = RadarId };
+        world.Radars.Add(radar);
+
+        radar.BindAddress = "not-an-ip";
+        radar.RtspPort = 8601;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+
+        radar.BindAddress = "127.0.0.1";
+        radar.RtspPort = 0;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+
+        radar.BindAddress = "0.0.0.0";
+        radar.RtspPort = 8601;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+
+        radar.BindAddress = "::";
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+
+        radar.BindAddress = "127.0.0.1";
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort);
+    }
+
+    [Fact]
+    public void AWildcardAndASpecificListener_CannotShareAPortWithARadar()
+    {
+        var world = DefaultWorld.Create();
+        var radar = new RadarModel { Id = RadarId, BindAddress = "127.0.0.1", RtspPort = 8601 };
+        world.Radars.Add(radar);
+
+        radar.OnvifPort = OnvifBasePort;
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+
+        radar.OnvifPort = 0;
+        radar.RtspPort = DefaultRtspPort;
+        Assert.Throws<InvalidWorldException>(() =>
+            WorldValidation.Check(world, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort));
+
+        radar.RtspPort = 8601;
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort);
+    }
+
+    [Fact]
+    public void ARadarMayShareAPortWithACameraWhenTheirAddressesDiffer()
+    {
+        var world = DefaultWorld.Create();
+        const int sharedPort = 8601;
+        var camera = world.Cameras.Single(c => c.Id == CameraId);
+        camera.BindAddress = "127.0.0.1";
+        camera.OnvifPort = OnvifBasePort;
+        camera.RtspPort = sharedPort;
+        var radar = new RadarModel { Id = RadarId, BindAddress = "127.0.0.2", OnvifPort = OnvifBasePort, RtspPort = sharedPort };
+        world.Radars.Add(radar);
+
+        WorldValidation.Check(world, onvifBasePort: OnvifBasePort, defaultRtspPort: DefaultRtspPort);
+    }
+
+    [Fact]
+    public void ARadarPath_IsClaimedInTheSharedPathTable()
+    {
+        var world = DefaultWorld.Create();
+        world.Cameras.Single(c => c.Id == CameraId).Streams = [JpegStream("Profile_1", "Main", RadarId)];
+        world.Radars.Add(new RadarModel { Id = RadarId });
+
+        var error = Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
+        Assert.Contains("already used", error.Message);
+    }
+
+    [Fact]
+    public void ARadarPath_IsOneSafeSegment_SoItCannotTakeACameraReplayPath()
+    {
+        var world = DefaultWorld.Create();
+        world.Radars.Add(new RadarModel { Id = CameraId + "/replay" });
+
+        Assert.Throws<InvalidWorldException>(() => WorldValidation.Check(world, onvifBasePort: OnvifBasePort));
     }
 
     private static StreamModel JpegStream(string token, string name, string path) => new()
