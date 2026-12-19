@@ -243,6 +243,9 @@ public sealed class WorldStore
             var world = DefaultWorld.Create();
             _validate?.Invoke(world);
             SaveWorld("default", world);
+            var maryland = MarylandWorld.Create();
+            _validate?.Invoke(maryland);
+            SaveWorld(MarylandWorld.Name, maryland);
             WriteActiveMarker("default");
             return new StartupWorld("default", world);
         }

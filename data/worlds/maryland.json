@@ -1820,7 +1820,75 @@
       "detectable": true
     }
   ],
-  "aircraft": [],
+  "aircraft": [
+    {
+      "id": "drone-1",
+      "kind": "quadcopter",
+      "route": [
+        {
+          "x": -30,
+          "y": 30,
+          "z": -105
+        },
+        {
+          "x": 15,
+          "y": 30,
+          "z": -105
+        },
+        {
+          "x": 15,
+          "y": 30,
+          "z": -80
+        },
+        {
+          "x": -30,
+          "y": 30,
+          "z": -80
+        }
+      ],
+      "speed": 7,
+      "return": "loop",
+      "width": 1.5,
+      "height": 0.6,
+      "length": 1.8,
+      "color": "#464a52",
+      "detectable": true
+    },
+    {
+      "id": "drone-2",
+      "kind": "quadcopter",
+      "route": [
+        {
+          "x": -145,
+          "y": 42,
+          "z": -60
+        },
+        {
+          "x": -85,
+          "y": 42,
+          "z": -60
+        },
+        {
+          "x": -85,
+          "y": 42,
+          "z": -15
+        },
+        {
+          "x": -145,
+          "y": 42,
+          "z": -15
+        }
+      ],
+      "speed": 9,
+      "return": "loop",
+      "width": 2.2,
+      "height": 0.8,
+      "length": 2.6,
+      "color": "#d9dde4",
+      "detectable": true,
+      "heading": 180
+    }
+  ],
   "cameras": [
     {
       "id": "master",
@@ -2166,7 +2234,21 @@
       "recordingRetentionHours": 1
     }
   ],
-  "radars": [],
+  "radars": [
+    {
+      "id": "radar1",
+      "name": "Campus radar",
+      "onvifPort": 0,
+      "rtspPort": 0,
+      "users": [
+        {
+          "username": "admin",
+          "password": "admin"
+        }
+      ],
+      "discoveryMode": "discoverable"
+    }
+  ],
   "lamps": [
     {
       "id": "alert",

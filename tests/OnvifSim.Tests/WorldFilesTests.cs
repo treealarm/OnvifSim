@@ -13,15 +13,16 @@ public class WorldFilesTests
     }
 
     [Fact]
-    public void FreshStart_WritesTheVillageAndTheActiveMarker()
+    public void FreshStart_WritesTheVillageAndMarylandAndTheActiveMarker()
     {
         using var dir = new TempDir();
         var store = new WorldStore(dir.Path);
 
         Assert.Equal("default", store.ActiveName);
-        Assert.Equal(["default"], store.Listing().Worlds);
+        Assert.Equal(["default", "maryland"], store.Listing().Worlds);
         Assert.NotEmpty(store.Current.Cameras);
         Assert.True(File.Exists(Path.Combine(dir.Path, "worlds", "default.json")));
+        Assert.True(File.Exists(Path.Combine(dir.Path, "worlds", "maryland.json")));
         Assert.True(File.Exists(Path.Combine(dir.Path, "active-world.json")));
     }
 
@@ -148,6 +149,7 @@ public class WorldFilesTests
         store.Create("A");
         store.Activate("A", clearRecordings: false);
         store.Trash("default", clearRecordings: false);
+        store.Trash("maryland", clearRecordings: false);
 
         store.Trash("A", clearRecordings: false);
 

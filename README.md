@@ -133,8 +133,9 @@ editor, and put away the ones you no longer use without losing them.
   without restarting; move a world to the trash and restore it, or empty the trash for good. A
   Maryland hall with a fixed master and a PTZ camera facing each other, a doorway onto a ring road
   where a second pair — a master looking back along the way out, a slave between it and the door —
-  follows the person who walks out and turns along the road, a camera riding the car and relays
-  wired to a lamp and a sensor ship as an example.
+  follows the person who walks out and turns along the road, a camera riding the car, two quadcopters
+  patrolling the campus with a radar reporting them, and relays wired to a lamp and a sensor ship as
+  an example.
 - See each camera's picture beside the 3D view, with the people, cars and aircraft its analytics
   reports boxed, and drive PTZ cameras with a joystick.
 - See where every camera looks at a glance: each view is a prism in a colour of its own, with the
@@ -193,8 +194,9 @@ what the cameras show depends on where they are and where they point.
   worlds in `/var/snap/onvifsim/common`; OnvifSim in the applications menu opens the editor.
 
 Every package carries ffmpeg for the H.264 streams. Worlds are kept in `%LOCALAPPDATA%\OnvifSim`
-or `~/.local/share/OnvifSim`; on first start the default village is written there, with a car and
-walkers on its road in view of the fixed camera, so every feature is in sight. The editor is at
+or `~/.local/share/OnvifSim`; on first start the default village and the Maryland campus demo world
+are written there. The village has a car and walkers on its road in view of the fixed camera; the
+Maryland world has its cameras, a campus radar and two drones. The editor is at
 http://localhost:18180/.
 
 | Option | |
@@ -215,7 +217,8 @@ dotnet run -c Release --project src/OnvifSim.Server -- --data ./data
 ## Worlds
 
 One world is active; any number of others are kept beside it and opened from the editor without a
-restart.
+restart. A fresh data directory starts with two: the village (`default`, opened first) and the
+Maryland campus demo (`maryland`).
 
 ```text
 <data>/

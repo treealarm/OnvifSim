@@ -94,6 +94,10 @@ public static class MarylandWorld
     public const string VehicleCameraId = "vehicle";
     public const float VehicleCameraHeight = 1.55f;
 
+    // The campus radar and the two quadcopters it reports alongside the walker and the car.
+    public const string RadarId = "radar1";
+    public const string RadarName = "Campus radar";
+
     // ── The demo's landmarks ──────────────────────────────────────────────────
 
     // The calibration landmarks of the demo's two pairs: the points ta_vms's demo map puts a
@@ -294,10 +298,41 @@ public static class MarylandWorld
         Ground(world);
         AddLandmarks(world);
         AddTrees(world);
+        AddAircraft(world);
 
         AddCameras(world);
         AddDevices(world);
+        AddRadar(world);
         return world;
+    }
+
+    // A pair of quadcopters patrolling above the campus: the radar reports them with the walker and
+    // the car, and the editor shows their routes in the air.
+    private static void AddAircraft(WorldModel world)
+    {
+        world.Aircraft.Add(new AircraftModel
+        {
+            Id = "drone-1", Kind = AircraftKind.Quadcopter, Speed = 7, Return = RouteReturn.Loop,
+            Width = 1.5f, Height = 0.6f, Length = 1.8f, Color = "#464a52",
+            Route = [new(-30, 30, -105), new(15, 30, -105), new(15, 30, -80), new(-30, 30, -80)],
+        });
+        world.Aircraft.Add(new AircraftModel
+        {
+            Id = "drone-2", Kind = AircraftKind.Quadcopter, Speed = 9, Return = RouteReturn.Loop,
+            Heading = 180,
+            Width = 2.2f, Height = 0.8f, Length = 2.6f, Color = "#d9dde4",
+            Route = [new(-145, 42, -60), new(-85, 42, -60), new(-85, 42, -15), new(-145, 42, -15)],
+        });
+    }
+
+    // The radar has accounts like the cameras, so its Profile M services and RTSP ask for Digest.
+    private static void AddRadar(WorldModel world)
+    {
+        world.Radars.Add(new RadarModel
+        {
+            Id = RadarId, Name = RadarName,
+            Users = [new UserModel { Username = "admin", Password = "admin" }],
+        });
     }
 
     private static void Roads(WorldModel world)

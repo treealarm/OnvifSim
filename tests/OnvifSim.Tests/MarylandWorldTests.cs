@@ -362,6 +362,24 @@ public class MarylandWorldTests
     }
 
     [Fact]
+    public void TheCampus_ComesWithARadarAndTwoDrones()
+    {
+        const int droneCount = 2;
+        const int minimumDroneRoutePoints = 2;
+        var world = World();
+        var radar = Assert.Single(world.Radars);
+        Assert.Equal((MarylandWorld.RadarId, MarylandWorld.RadarName), (radar.Id, radar.Name));
+        Assert.Contains(radar.Users, user => user.Username == "admin");
+
+        var drones = world.Aircraft.Where(a => a.Kind == AircraftKind.Quadcopter).ToList();
+        Assert.Equal(droneCount, drones.Count);
+        Assert.Equal(["drone-1", "drone-2"], drones.Select(drone => drone.Id));
+        Assert.All(drones, drone =>
+            Assert.True(drone.Route.Count >= minimumDroneRoutePoints, $"{drone.Id} needs a route to fly"));
+        Assert.All(world.Aircraft, aircraft => Assert.Equal(AircraftKind.Quadcopter, aircraft.Kind));
+    }
+
+    [Fact]
     public void TheMastersRelays_DriveEveryKindOfSink()
     {
         var world = World();
