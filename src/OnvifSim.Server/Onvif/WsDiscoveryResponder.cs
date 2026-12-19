@@ -117,13 +117,14 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
         var probe = document.Root?.Element(Soap + "Body")?.Element(Disc + "Probe");
         if (probe == null) return;
         var messageId = document.Root!.Element(Soap + "Header")?.Element(Wsa + "MessageID")?.Value.Trim();
-        if (!AsksForCameras(probe)) return;
+        var requestedTypes = SplitList(probe.Element(Disc + "Types")?.Value);
 
         var routeAddress = AdvertisedAddress(sender.Address);
         var requestedScopes = SplitList(probe.Element(Disc + "Scopes")?.Value);
         int answered = 0;
         foreach (var camera in scene.Current.World.Cameras)
         {
+            if (!AsksForCamera(requestedTypes, camera)) continue;
             if (host.PortOf(camera.Id) is not { } port || !network.IsOnline(camera.Id)) continue;
             var scopes = CameraIdentity.Scopes(camera);
             if (!requestedScopes.All(r => scopes.Any(s => s.StartsWith(r, StringComparison.OrdinalIgnoreCase)))) continue;
@@ -138,11 +139,14 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
     }
 
     // An empty Types matches everything; otherwise a camera matches NetworkVideoTransmitter or Device.
-    // Prefixes vary between clients, so types are compared by local name.
-    private static bool AsksForCameras(XElement probe)
+    // M0 spike: the radar is advertised as tds:Device only unless --spike-radar-nvt is given, and
+    // then answers only Device/empty probes; this records what the target VMS needs to discover it.
+    private bool AsksForCamera(string[] types, CameraModel camera)
     {
-        var types = SplitList(probe.Element(Disc + "Types")?.Value);
-        return types.Length == 0 || types.Any(t => t.Split(':').Last() is "NetworkVideoTransmitter" or "Device");
+        if (types.Length == 0) return true;
+        if (camera.SpikeRadar && !options.SpikeRadarNvt)
+            return types.Any(t => t.Split(':').Last() is "Device");
+        return types.Any(t => t.Split(':').Last() is "NetworkVideoTransmitter" or "Device");
     }
 
     // Hello for cameras that started serving (or moved), Bye for those that stopped, on every interface.
@@ -176,10 +180,12 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
         Header("http://schemas.xmlsoap.org/ws/2005/04/discovery/Bye", DiscoveryUrn, null),
         new XElement(Disc + "Bye", EndpointReference(cameraId)));
 
-    private static object[] Description(CameraModel camera, string address, int port) =>
+    private object[] Description(CameraModel camera, string address, int port) =>
     [
         EndpointReference(camera.Id),
-        new XElement(Disc + "Types", "dn:NetworkVideoTransmitter tds:Device"),
+        new XElement(Disc + "Types", camera.SpikeRadar && !options.SpikeRadarNvt
+            ? "tds:Device"
+            : "dn:NetworkVideoTransmitter tds:Device"),
         new XElement(Disc + "Scopes", string.Join(" ", CameraIdentity.Scopes(camera))),
         new XElement(Disc + "XAddrs", $"http://{Authority(address, port)}/onvif/device_service"),
         new XElement(Disc + "MetadataVersion", 1),

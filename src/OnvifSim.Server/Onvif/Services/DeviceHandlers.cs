@@ -153,7 +153,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
                 SystemLogging = false, SystemLoggingSpecified = true,
                 HttpFirmwareUpgrade = false, HttpFirmwareUpgradeSpecified = true,
                 StorageConfiguration = false, StorageConfigurationSpecified = true,
-                GeoLocationEntries = 1, GeoLocationEntriesSpecified = true,
+                GeoLocationEntries = Camera.SpikeRadar ? 0 : 1, GeoLocationEntriesSpecified = true,
             },
             Misc = new MiscCapabilities(),
         },
@@ -164,9 +164,11 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
     public GetCapabilitiesResponse GetCapabilities(GetCapabilitiesRequest request)
     {
         var categories = request.Category is { Length: > 0 } c ? c : [CapabilityCategory.All];
-        CapabilityCategory[] offered = context.HasPtz
-            ? [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging, CapabilityCategory.PTZ]
-            : [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging];
+        CapabilityCategory[] offered = Camera.SpikeRadar
+            ? [CapabilityCategory.All, CapabilityCategory.Device]
+            : context.HasPtz
+                ? [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging, CapabilityCategory.PTZ]
+                : [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging];
         var unsupported = categories.Except(offered).ToList();
         if (unsupported.Count > 0)
             throw OnvifFault.NoSuchService($"The device has no {string.Join(", ", unsupported)} service.");
@@ -177,7 +179,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
             Capabilities = new Capabilities
             {
                 Device = Wants(CapabilityCategory.Device) ? DeviceCapabilities() : null,
-                Events = Wants(CapabilityCategory.Events)
+                Events = !Camera.SpikeRadar && Wants(CapabilityCategory.Events)
                     ? new EventCapabilities
                     {
                         XAddr = context.XAddr("event_service"),
@@ -186,11 +188,11 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
                         WSPausableSubscriptionManagerInterfaceSupport = false,
                     }
                     : null,
-                Media = Wants(CapabilityCategory.Media) ? MediaCapabilities() : null,
-                Imaging = Wants(CapabilityCategory.Imaging) ? new ImagingCapabilities { XAddr = context.XAddr("imaging_service") } : null,
-                PTZ = context.HasPtz && Wants(CapabilityCategory.PTZ) ? new PTZCapabilities { XAddr = context.XAddr("ptz_service") } : null,
+                Media = !Camera.SpikeRadar && Wants(CapabilityCategory.Media) ? MediaCapabilities() : null,
+                Imaging = !Camera.SpikeRadar && Wants(CapabilityCategory.Imaging) ? new ImagingCapabilities { XAddr = context.XAddr("imaging_service") } : null,
+                PTZ = !Camera.SpikeRadar && context.HasPtz && Wants(CapabilityCategory.PTZ) ? new PTZCapabilities { XAddr = context.XAddr("ptz_service") } : null,
                 // Profile G's services have no category of their own; All brings them along.
-                Extension = Wants(CapabilityCategory.All)
+                Extension = !Camera.SpikeRadar && Wants(CapabilityCategory.All)
                     ? new CapabilitiesExtension
                     {
                         Recording = new RecordingCapabilities { XAddr = context.XAddr("recording_service"), MediaProfileSource = true },

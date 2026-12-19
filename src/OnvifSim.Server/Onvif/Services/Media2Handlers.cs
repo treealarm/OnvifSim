@@ -1,6 +1,7 @@
 using OnvifSim.Onvif.Wsdl;
 using OnvifSim.Onvif.Wsdl.Media2;
 using OnvifSim.Onvif.Soap;
+using OnvifSim.Spike;
 using OnvifSim.World;
 using static OnvifSim.Onvif.Services.CameraMedia;
 
@@ -156,6 +157,13 @@ public sealed class Media2Handlers(OnvifRequestContext context)
         CheckAnalyticsConfiguration(request.ConfigurationToken);
         CheckProfile(context, request.ProfileToken);
         return new GetAnalyticsConfigurationsResponse { Configurations = [AnalyticsConfiguration(context)] };
+    }
+
+    public SetSynchronizationPointResponse SetSynchronizationPoint(SetSynchronizationPointRequest request)
+    {
+        CheckProfile(context, request.ProfileToken);
+        if (Camera.SpikeRadar) SpikeRadar.RequestSynchronizationPoint(Camera.Id);
+        return new SetSynchronizationPointResponse();
     }
 
     public GetOSDsResponse GetOSDs(GetOSDsRequest request) => new() { OSDs = [] };

@@ -2,7 +2,7 @@ namespace OnvifSim;
 
 // Command line: --data <dir>  --port <web port>  --rtsp-port <port>  --rtp-port <even port>
 //               --onvif-base-port <port>  --advertise-host <host>  --discovery-port <port>
-//               --ffmpeg <path|none>  --no-browser  --bench
+//               --ffmpeg <path|none>  --no-browser  --bench  --spike-radar-nvt
 // (also as --name=value, which is how WebApplicationFactory passes UseSetting values to the app).
 // Environment fallbacks: ONVIFSIM_DATA, ONVIFSIM_PORT, ONVIFSIM_RTSP_PORT, ONVIFSIM_RTP_PORT,
 // ONVIFSIM_ONVIF_BASE_PORT, ONVIFSIM_ADVERTISE_HOST, ONVIFSIM_DISCOVERY_PORT, ONVIFSIM_FFMPEG (the Docker
@@ -25,6 +25,8 @@ public sealed class SimOptions
     // Open the editor in the browser once started. Only where a desktop can show one: see Browser.
     public bool OpenBrowser { get; init; } = true;
     public bool Bench { get; init; }
+    // M0 spike: advertise the radar as a NetworkVideoTransmitter too, for testing what ta_vms discovery needs.
+    public bool SpikeRadarNvt { get; init; }
     // Write a world the code builds to the data directory and exit: how data/worlds/maryland.json is
     // brought up to date after the builder changes.
     public string? WriteWorld { get; init; }
@@ -45,17 +47,18 @@ public sealed class SimOptions
         string? ffmpeg = Environment.GetEnvironmentVariable("ONVIFSIM_FFMPEG");
         string mapTiles = Environment.GetEnvironmentVariable("ONVIFSIM_MAP_TILE_URL") ?? OnvifSim.World.TerrainMaps.DefaultTileUrl;
         string osm = Environment.GetEnvironmentVariable("ONVIFSIM_OSM_URL") ?? OnvifSim.World.OsmService.DefaultEndpoint;
-        bool bench = false, noBrowser = false;
+        bool bench = false, noBrowser = false, spikeRadarNvt = false;
         string? writeWorld = null;
         for (int i = 0; i < args.Length; i++)
         {
             var (name, value) = args[i].Split('=', 2) is [var n, var v] ? (n, v) : (args[i], null);
             // Switches take no value, but WebApplicationFactory passes them as --name=true.
-            if (name is "--bench" or "--no-browser")
+            if (name is "--bench" or "--no-browser" or "--spike-radar-nvt")
             {
                 bool on = value == null || bool.Parse(value);
                 if (name == "--bench") bench = on;
-                else noBrowser = on;
+                else if (name == "--no-browser") noBrowser = on;
+                else spikeRadarNvt = on;
                 continue;
             }
             if (value == null)
@@ -83,7 +86,7 @@ public sealed class SimOptions
             DataDirectory = Path.GetFullPath(data), WebPort = port, RtspPort = rtspPort, RtpPort = rtpPort,
             OnvifBasePort = onvifBasePort, AdvertiseHost = advertiseHost,
             DiscoveryPort = discoveryPort, Ffmpeg = string.IsNullOrEmpty(ffmpeg) ? null : ffmpeg,
-            OpenBrowser = !noBrowser, Bench = bench, WriteWorld = writeWorld,
+            OpenBrowser = !noBrowser, Bench = bench, SpikeRadarNvt = spikeRadarNvt, WriteWorld = writeWorld,
             MapTiles = string.IsNullOrWhiteSpace(mapTiles) ? null : mapTiles,
             OsmEndpoint = string.IsNullOrWhiteSpace(osm) ? null : osm,
         };

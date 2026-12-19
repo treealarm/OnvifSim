@@ -5,6 +5,7 @@ using OnvifSim.Recording;
 using OnvifSim.Rtsp;
 using OnvifSim.Rtsp.Rtp;
 using OnvifSim.Security;
+using OnvifSim.Spike;
 using OnvifSim.Streaming.H264;
 using OnvifSim.World;
 
@@ -36,7 +37,7 @@ public sealed class CameraStreams(
         if (isReplay) return new RtspMedia(DisplayName(camera), [replay.VideoTrack(camera)]);
         if (stream == null) return null;
         if (stream.Codec == StreamCodec.H264 && !feeds.H264Available) return null;
-        return new RtspMedia(DisplayName(camera), [VideoTrack(camera, stream), MetadataTrack(camera.Id)]);
+        return new RtspMedia(DisplayName(camera), [VideoTrack(camera, stream), MetadataTrack(camera)]);
     }
 
     public bool IsAuthorized(RtspRequest request, IReadOnlyList<string> path, int localPort)
@@ -78,6 +79,15 @@ public sealed class CameraStreams(
 
     private RtspTrack VideoTrack(CameraModel camera, StreamModel stream)
     {
+        if (camera.SpikeRadar)
+        {
+            var radarVideo = CameraStreamsModel.VideoOf(camera, stream);
+            return new RtspTrack(VideoTrackName, "video", JpegPacketizer.PayloadType, "JPEG", (sender, cancellationToken) =>
+                SendRadarVideoAsync(camera.Id, sender, cancellationToken))
+            {
+                FrameRate = radarVideo.Fps,
+            };
+        }
         if (stream.Codec == StreamCodec.Jpeg)
         {
             var video = CameraStreamsModel.VideoOf(camera, stream);
@@ -102,9 +112,37 @@ public sealed class CameraStreams(
         };
     }
 
-    private RtspTrack MetadataTrack(string cameraId) =>
+    private RtspTrack MetadataTrack(CameraModel camera) =>
         new(MetadataTrackName, "application", MetadataPacketizer.PayloadType, MetadataPacketizer.EncodingName, (sender, cancellationToken) =>
-            analytics.Get(cameraId) is { } camera ? SendMetadataAsync(camera, sender, cancellationToken) : Task.CompletedTask);
+            camera.SpikeRadar
+                ? SendRadarMetadataAsync(camera.Id, sender, cancellationToken)
+                : analytics.Get(camera.Id) is { } cameraAnalytics
+                    ? SendMetadataAsync(cameraAnalytics, sender, cancellationToken)
+                    : Task.CompletedTask);
+
+    private static async Task SendRadarVideoAsync(string cameraId, RtpSender sender, CancellationToken cancellationToken)
+    {
+        using var subscription = SpikeRadar.Feed(cameraId).SubscribeVideo();
+        var batch = new RtpPacketBatch();
+        await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
+        {
+            batch.Clear();
+            JpegPacketizer.Packetize(sender.Stream, frame.Jpeg, frame.CaptureTimestamp, batch);
+            await sender.SendAsync(batch, cancellationToken);
+        }
+    }
+
+    private static async Task SendRadarMetadataAsync(string cameraId, RtpSender sender, CancellationToken cancellationToken)
+    {
+        using var subscription = SpikeRadar.Feed(cameraId).SubscribeMetadata();
+        var batch = new RtpPacketBatch();
+        await foreach (var document in subscription.Documents.ReadAllAsync(cancellationToken))
+        {
+            batch.Clear();
+            MetadataPacketizer.Packetize(sender.Stream, document.Xml, document.CaptureTimestamp, batch);
+            await sender.SendAsync(batch, cancellationToken);
+        }
+    }
 
     private static async Task SendJpegAsync(CameraFeed feed, RtpSender sender, CancellationToken cancellationToken)
     {

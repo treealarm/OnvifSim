@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using OnvifSim.Ptz;
+using OnvifSim.Spike;
 using OnvifSim.Streaming.H264;
 using OnvifSim.World;
 
@@ -57,9 +58,9 @@ public sealed class FeedManager
         var snap = _scene.Current;
         var camera = FindCamera(snap.World, cameraId);
         var stream = camera == null ? null : FirstJpegStream(camera);
-        return camera == null || stream == null
-            ? null
-            : RendererOf(camera.Id, stream.Token).Render(snap, camera, _ptz.PositionOf(camera), CameraStreamsModel.VideoOf(camera, stream));
+        if (camera == null || stream == null) return null;
+        if (camera.SpikeRadar) return SpikeRadar.Snapshot(snap, camera, CameraStreamsModel.VideoOf(camera, stream));
+        return RendererOf(camera.Id, stream.Token).Render(snap, camera, _ptz.PositionOf(camera), CameraStreamsModel.VideoOf(camera, stream));
     }
 
     // The Motion JPEG feed of the camera's first JPEG stream, for its preview.

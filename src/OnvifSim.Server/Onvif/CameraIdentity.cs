@@ -13,8 +13,12 @@ public static class CameraIdentity
     // "0.1.0": the informational version without the "+commit" suffix the SDK appends.
     public static readonly string FirmwareVersion = BuildInfo.Version;
 
-    public static string Model(CameraModel camera) => camera.Kind == CameraKind.Ptz ? "Simulated PTZ camera" : "Simulated fixed camera";
-    public static string HardwareId(CameraModel camera) => camera.Kind == CameraKind.Ptz ? "OnvifSim-PTZ" : "OnvifSim-Fixed";
+    public static string Model(CameraModel camera) => camera.SpikeRadar
+        ? "Simulated virtual radar"
+        : camera.Kind == CameraKind.Ptz ? "Simulated PTZ camera" : "Simulated fixed camera";
+    public static string HardwareId(CameraModel camera) => camera.SpikeRadar
+        ? "OnvifSim-Radar"
+        : camera.Kind == CameraKind.Ptz ? "OnvifSim-PTZ" : "OnvifSim-Fixed";
     public static string Hostname(CameraModel camera) => $"onvifsim-{camera.Id}";
 
     // WS-Discovery endpoint reference: a name-based UUID, stable for a camera id.
@@ -35,15 +39,21 @@ public static class CameraIdentity
     }
 
     // All fixed: the simulator offers nothing to configure here.
-    public static IReadOnlyList<string> Scopes(CameraModel camera) =>
-    [
-        "onvif://www.onvif.org/type/video_encoder",
-        .. camera.Kind == CameraKind.Ptz ? ["onvif://www.onvif.org/type/ptz"] : Array.Empty<string>(),
-        "onvif://www.onvif.org/type/Network_Video_Transmitter",
-        "onvif://www.onvif.org/Profile/Streaming",
-        "onvif://www.onvif.org/Profile/G",
-        $"onvif://www.onvif.org/hardware/{HardwareId(camera)}",
-        $"onvif://www.onvif.org/name/{Uri.EscapeDataString(camera.Name.Length > 0 ? camera.Name : camera.Id)}",
-        "onvif://www.onvif.org/location/OnvifSim",
-    ];
+    public static IReadOnlyList<string> Scopes(CameraModel camera) => camera.SpikeRadar
+        ? [
+            "onvif://www.onvif.org/type/analytics",
+            $"onvif://www.onvif.org/hardware/{HardwareId(camera)}",
+            $"onvif://www.onvif.org/name/{Uri.EscapeDataString(camera.Name.Length > 0 ? camera.Name : camera.Id)}",
+            "onvif://www.onvif.org/location/OnvifSim",
+        ]
+        : [
+            "onvif://www.onvif.org/type/video_encoder",
+            .. camera.Kind == CameraKind.Ptz ? ["onvif://www.onvif.org/type/ptz"] : Array.Empty<string>(),
+            "onvif://www.onvif.org/type/Network_Video_Transmitter",
+            "onvif://www.onvif.org/Profile/Streaming",
+            "onvif://www.onvif.org/Profile/G",
+            $"onvif://www.onvif.org/hardware/{HardwareId(camera)}",
+            $"onvif://www.onvif.org/name/{Uri.EscapeDataString(camera.Name.Length > 0 ? camera.Name : camera.Id)}",
+            "onvif://www.onvif.org/location/OnvifSim",
+        ];
 }

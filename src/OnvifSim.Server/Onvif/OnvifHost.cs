@@ -200,6 +200,7 @@ public sealed class OnvifHost(
     // The URL GetSnapshotUri hands out, protected by the camera's users like everything else.
     private async Task SnapshotAsync(HttpContext http, CameraModel camera)
     {
+        if (camera.SpikeRadar) _logger.LogInformation("ONVIF radar: GET /onvif/snapshot.jpg");
         if (!authenticator.IsAuthorized(http.Request.Method, http.Request.Headers.Authorization.ToString(), camera.Users))
         {
             foreach (var challenge in authenticator.Challenges()) http.Response.Headers.Append("WWW-Authenticate", challenge);

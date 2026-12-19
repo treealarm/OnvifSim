@@ -33,7 +33,11 @@ public sealed class OnvifRequestContext(
     // Ends when the client gives up on the request, for an operation that waits.
     public CancellationToken Aborted => request.HttpContext.RequestAborted;
     // The services this camera has: PTZ only on a PTZ camera.
-    public IReadOnlyList<OnvifServiceInfo> Services => dispatcher.Services.Where(s => s.Listed && (HasPtz || !s.RequiresPtz)).ToList();
+    public IReadOnlyList<OnvifServiceInfo> Services => dispatcher.Services
+        .Where(s => s.Listed && (HasPtz || !s.RequiresPtz)
+            && (!camera.SpikeRadar
+                || s.Namespace is "http://www.onvif.org/ver10/device/wsdl" or "http://www.onvif.org/ver20/media/wsdl"))
+        .ToList();
     public int RtspPort => rtspPort;
     public IPAddress LocalAddress => request.HttpContext.Connection.LocalIpAddress is { } address
         ? address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address

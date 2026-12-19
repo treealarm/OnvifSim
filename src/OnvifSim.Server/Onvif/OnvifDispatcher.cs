@@ -73,6 +73,9 @@ public sealed class OnvifDispatcher
         {
             var envelope = SoapEnvelope.Parse(await BufferAsync(http.Request.Body, http.RequestAborted));
             envelopeNamespace = envelope.EnvelopeNamespace;
+            if (context.Camera.SpikeRadar)
+                _logger.LogInformation("ONVIF radar: {Operation} {{{Namespace}}}",
+                    envelope.Body.Name.LocalName, envelope.Body.Name.NamespaceName);
             if (!_bindings.TryGetValue(envelope.Body.Name, out var binding) || (binding.RequiresPtz && !context.HasPtz))
                 throw OnvifFault.ActionNotSupported(envelope.Body.Name.LocalName);
 

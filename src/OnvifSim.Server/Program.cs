@@ -8,6 +8,7 @@ using OnvifSim.Ptz;
 using OnvifSim.Recording;
 using OnvifSim.Rtsp;
 using OnvifSim.Security;
+using OnvifSim.Spike;
 using OnvifSim.Streaming;
 using OnvifSim.Streaming.H264;
 using OnvifSim.World;
@@ -97,6 +98,10 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 var app = builder.Build();
+SpikeRadar.Configure(
+    app.Services.GetRequiredService<SceneState>(),
+    app.Services.GetRequiredService<TimeProvider>(),
+    app.Services.GetRequiredService<ILoggerFactory>());
 
 // A camera that loses its network loses its streams too: they stop, as packets would. The recording
 // log is created here rather than on first use, so that cameras record from the start.

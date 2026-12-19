@@ -258,6 +258,11 @@ public sealed class CameraModel
     public ImagingModel Imaging { get; set; } = new();
     public MetadataModel Metadata { get; set; } = new();
     public PtzModel? Ptz { get; set; }
+    // Temporary M0 spike only (docs/plans/30-onvifsim-virtual-radar.md): the device is the virtual
+    // radar, serving a synthetic top-down view and ground truth on its metadata track. Not part of
+    // the radar feature that M1-M6 build.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SpikeRadar { get; set; }
     // Relay outputs and digital inputs of the camera: settings a client reads and switches, with no
     // place of their own. The wires leaving them are the world's (WorldModel.Wires), and their live
     // state travels as Device/Trigger events.
