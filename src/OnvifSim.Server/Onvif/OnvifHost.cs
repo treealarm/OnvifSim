@@ -1,7 +1,9 @@
 using System.Net;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using OnvifSim.Analytics;
 using OnvifSim.Onvif.Events;
+using OnvifSim.Onvif.Services;
 using OnvifSim.Ptz;
 using OnvifSim.Recording;
 using OnvifSim.Security;
@@ -11,14 +13,14 @@ using OnvifSim.World;
 
 namespace OnvifSim.Onvif;
 
-// Serves every camera's ONVIF services on a port of its own, as separate devices would be: SOAP at
-// /onvif/{service} and the snapshot at /onvif/snapshot.jpg. Listeners follow the world: cameras that
-// are added, removed, moved to another port or bound to another address are picked up whenever the
-// world changes.
+// Serves every camera's and radar's ONVIF services on a port of its own, as separate devices would be:
+// SOAP at /onvif/{service} and the snapshot at /onvif/snapshot.jpg. Listeners follow the world:
+// devices that are added, removed, moved to another port or bound to another address are picked up
+// whenever the world changes.
 public sealed class OnvifHost(
     SimOptions options, WorldStore store, SceneState scene, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, CameraNetwork network,
-    DeviceIoController deviceIo, OnvifDispatcher dispatcher, FeedManager feeds, HttpAuthenticator authenticator, RtspServer rtsp,
-    ILoggerFactory loggers) : IHostedService
+    DeviceIoController deviceIo, AnalyticsManager analytics, OnvifDispatcher dispatcher, FeedManager feeds, HttpAuthenticator authenticator,
+    RtspServer rtsp, ILoggerFactory loggers) : IHostedService
 {
     private sealed record Listener(string? RequestedAddress, int RequestedPort, int Port, WebApplication App);
 
@@ -31,16 +33,16 @@ public sealed class OnvifHost(
 
     public event Action? ListenersChanged;
 
-    // The port a camera's ONVIF service listens on, or null when it is not served.
-    public int? PortOf(string cameraId)
+    // The port a camera's or radar's ONVIF service listens on, or null when it is not served.
+    public int? PortOf(string deviceId)
     {
-        lock (_listeners) return _listeners.TryGetValue(cameraId, out var listener) ? listener.Port : null;
+        lock (_listeners) return _listeners.TryGetValue(deviceId, out var listener) ? listener.Port : null;
     }
 
-    // The address a camera's ONVIF service binds, or null for every interface.
-    public string? AddressOf(string cameraId)
+    // The address a camera's or radar's ONVIF service binds, or null for every interface.
+    public string? AddressOf(string deviceId)
     {
-        lock (_listeners) return _listeners.TryGetValue(cameraId, out var listener) ? listener.RequestedAddress : null;
+        lock (_listeners) return _listeners.TryGetValue(deviceId, out var listener) ? listener.RequestedAddress : null;
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -97,10 +99,11 @@ public sealed class OnvifHost(
         {
             if (_stopped) return;
             var world = store.Current;
-            var wanted = world.Cameras.ToDictionary(
-                c => c.Id,
-                c => (Address: RequestedAddress(c), Port: RequestedPort(world, c, options.OnvifBasePort)),
-                StringComparer.OrdinalIgnoreCase);
+            var wanted = new Dictionary<string, (string? Address, int Port)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var camera in world.Cameras)
+                wanted[camera.Id] = (RequestedAddress(camera), RequestedPort(world, camera, options.OnvifBasePort));
+            foreach (var radar in world.Radars)
+                wanted[radar.Id] = (RequestedAddress(radar), RequestedPort(world, radar, options.OnvifBasePort));
 
             List<(string Id, Listener Listener)> obsolete;
             lock (_listeners)
@@ -134,12 +137,12 @@ public sealed class OnvifHost(
         ListenersChanged?.Invoke();
     }
 
-    private async Task StartListenerAsync(string cameraId, string? address, int port)
+    private async Task StartListenerAsync(string deviceId, string? address, int port)
     {
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.Services.AddLogging();
         builder.Services.AddSingleton(loggers);
-        // An "application started" per camera would bury the log; the main application says it once.
+        // An "application started" per device would bury the log; the main application says it once.
         builder.Services.Configure<ConsoleLifetimeOptions>(o => o.SuppressStatusMessages = true);
         builder.WebHost.UseKestrelCore().ConfigureKestrel(kestrel =>
         {
@@ -149,23 +152,23 @@ public sealed class OnvifHost(
             kestrel.Limits.MaxRequestBodySize = MaxRequestBytes;
         });
         var app = builder.Build();
-        app.Run(http => HandleAsync(http, cameraId));
+        app.Run(http => HandleAsync(http, deviceId));
         try
         {
             await app.StartAsync();
         }
         catch (Exception ex) when (ex is IOException or ArgumentException)
         {
-            // Typically the port or the address is taken; the other cameras keep working.
-            _logger.LogError("Camera {Camera}: cannot serve ONVIF on {Endpoint}: {Reason}",
-                cameraId, address == null ? $"port {port}" : $"{address}:{port}", ex.Message);
+            // Typically the port or the address is taken; the other devices keep working.
+            _logger.LogError("Device {Device}: cannot serve ONVIF on {Endpoint}: {Reason}",
+                deviceId, address == null ? $"port {port}" : $"{address}:{port}", ex.Message);
             await app.DisposeAsync();
             return;
         }
         int boundPort = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First()).Port;
-        lock (_listeners) _listeners[cameraId] = new Listener(address, port, boundPort, app);
+        lock (_listeners) _listeners[deviceId] = new Listener(address, port, boundPort, app);
         string shown = address == null ? $"localhost:{boundPort}" : $"{address}:{boundPort}";
-        _logger.LogInformation("Camera {Camera}: ONVIF at http://{Host}/onvif/device_service", cameraId, shown);
+        _logger.LogInformation("Device {Device}: ONVIF at http://{Host}/onvif/device_service", deviceId, shown);
     }
 
     private static async Task StopListenerAsync(Listener listener)
@@ -174,24 +177,27 @@ public sealed class OnvifHost(
         await listener.App.DisposeAsync();
     }
 
-    private async Task HandleAsync(HttpContext http, string cameraId)
+    private async Task HandleAsync(HttpContext http, string deviceId)
     {
-        // A camera without its network answers nothing; the client sees the connection drop.
-        if (!network.IsOnline(cameraId))
+        var camera = scene.FindCamera(deviceId);
+        var radar = camera == null ? scene.FindRadar(deviceId) : null;
+        // A camera without its network answers nothing; the client sees the connection drop. A radar
+        // has no simulated network of its own.
+        if (camera != null && !network.IsOnline(camera.Id))
         {
             http.Abort();
             return;
         }
-        var camera = scene.FindCamera(cameraId);
         var path = http.Request.Path.Value ?? "";
-        if (camera == null || !path.StartsWith("/onvif/", StringComparison.OrdinalIgnoreCase))
+        if ((camera == null && radar == null) || !path.StartsWith("/onvif/", StringComparison.OrdinalIgnoreCase))
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
+        var device = camera != null ? OnvifDevice.From(camera) : OnvifDevice.From(radar!);
         if (HttpMethods.IsGet(http.Request.Method) && path.Equals("/onvif/snapshot.jpg", StringComparison.OrdinalIgnoreCase))
         {
-            await SnapshotAsync(http, camera);
+            await SnapshotAsync(http, device, camera);
             return;
         }
         if (!HttpMethods.IsPost(http.Request.Method))
@@ -199,20 +205,25 @@ public sealed class OnvifHost(
             http.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
             return;
         }
-        await dispatcher.HandleAsync(http, new OnvifRequestContext(camera, store, ptz, pullPoints, recordings, deviceIo, dispatcher, http.Request,
-            CameraStreamsModel.EffectiveRtspPort(camera, rtsp.Port), feeds.H264Available));
+        int rtspPort = camera != null
+            ? CameraStreamsModel.EffectiveRtspPort(camera, rtsp.Port)
+            : CameraStreamsModel.EffectiveRtspPort(radar!, rtsp.Port);
+        await dispatcher.HandleAsync(http, new OnvifRequestContext(device, camera, radar, store, ptz, pullPoints, recordings, deviceIo,
+            analytics, dispatcher, http.Request, rtspPort, feeds.H264Available));
     }
 
-    // The URL GetSnapshotUri hands out, protected by the camera's users like everything else.
-    private async Task SnapshotAsync(HttpContext http, CameraModel camera)
+    // The URL GetSnapshotUri hands out, protected by the device's users like everything else.
+    private async Task SnapshotAsync(HttpContext http, OnvifDevice device, CameraModel? camera)
     {
-        if (!authenticator.IsAuthorized(http.Request.Method, http.Request.Headers.Authorization.ToString(), camera.Users))
+        if (!authenticator.IsAuthorized(http.Request.Method, http.Request.Headers.Authorization.ToString(), device.Users))
         {
             foreach (var challenge in authenticator.Challenges()) http.Response.Headers.Append("WWW-Authenticate", challenge);
             http.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
-        var jpeg = feeds.Snapshot(camera.Id);
+        // A radar's synthetic top-down frame is built from the world by RadarSession's renderer in M4;
+        // until then the snapshot is a plain frame of the fixed Radar View size.
+        var jpeg = camera != null ? feeds.Snapshot(camera.Id) : RadarPlaceholder.Value;
         if (jpeg == null)
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -222,4 +233,17 @@ public sealed class OnvifHost(
         http.Response.ContentLength = jpeg.Length;
         await http.Response.Body.WriteAsync(jpeg, http.RequestAborted);
     }
+
+    private static readonly Lazy<byte[]> RadarPlaceholder = new(() =>
+    {
+        var frame = new Rendering.Frame(RadarMedia.Width, RadarMedia.Height);
+        for (int i = 0; i < frame.Rgba.Length; i += 4)
+        {
+            frame.Rgba[i] = 0x16;
+            frame.Rgba[i + 1] = 0x1b;
+            frame.Rgba[i + 2] = 0x20;
+            frame.Rgba[i + 3] = 0xff;
+        }
+        return JpegEncoder.Encode(frame, RadarMedia.Quality);
+    });
 }

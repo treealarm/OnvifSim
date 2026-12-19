@@ -1,22 +1,37 @@
 using System.Globalization;
 using System.Text;
 using System.Xml;
+using System.Xml.Linq;
 using System.Xml.Serialization;
 using OnvifSim.Analytics;
+using OnvifSim.Geometry;
+using OnvifSim.GroundTruth;
 using OnvifSim.Onvif.Services;
 using OnvifSim.Onvif.Soap;
 using OnvifSim.Onvif.Wsdl;
+using OnvifSim.World;
+using SchemaFrame = OnvifSim.Onvif.Wsdl.Frame;
 
 namespace OnvifSim.Onvif;
 
-// One document of a camera's metadata stream (tt:MetadataStream, ONVIF Streaming spec 5.1.2.1): the
-// people and cars its analytics sees as objects of a scene frame, and where its PTZ head is. Boxes are in the
-// normalized frame coordinates, so no Transformation is needed; the class is given both ways the schema
-// allows, ClassCandidate for older clients and Type, which ONVIF recommends now.
+// An object of a radar document: the ground-truth object, the integer ObjectId a radar session gave
+// it, and the box of its drawn marker in normalized frame coordinates.
+public sealed record RadarDocumentObject(int ObjectId, GroundTruthObject Object, FrameBox Box);
+
+// One metadata document: a camera's (tt:MetadataStream, ONVIF Streaming spec 5.1.2.1) with the people
+// and cars its analytics sees and where its PTZ head is, or a radar's publishing ground truth for
+// the whole world. Boxes are in normalized frame coordinates, so no Transformation is needed; the
+// class is given both ways the schema allows, ClassCandidate for older clients and Type, which ONVIF
+// recommends now. Both writers share the box, class and number helpers so the structure cannot drift.
 public static class MetadataDocument
 {
+    private static readonly DateTimeOffset SampleTime = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private static readonly XmlSerializer PtzStatusSerializer =
         new(typeof(PTZStatus), new XmlRootAttribute("PTZStatus") { Namespace = OnvifNamespaces.Schema });
+
+    private static readonly XmlSerializer FrameSerializer =
+        new(typeof(SchemaFrame), new XmlRootAttribute("Frame") { Namespace = OnvifNamespaces.Schema });
 
     // Only tt, which the document has declared already: the serializer would declare every prefix it is given.
     private static readonly XmlSerializerNamespaces SchemaPrefix = new([new XmlQualifiedName("tt", OnvifNamespaces.Schema)]);
@@ -36,7 +51,7 @@ public static class MetadataDocument
             {
                 writer.WriteStartElement("VideoAnalytics", tt);
                 writer.WriteStartElement("Frame", tt);
-                writer.WriteAttributeString("UtcTime", frame.UtcTime.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture));
+                writer.WriteAttributeString("UtcTime", UtcTime(frame.UtcTime));
                 foreach (var obj in frame.Objects) WriteObject(writer, obj);
                 writer.WriteEndElement();
                 writer.WriteEndElement();
@@ -52,14 +67,133 @@ public static class MetadataDocument
         return buffer.ToArray();
     }
 
+    // A radar's document: every object of the frame with its world UUID, and the objects that left.
+    public static byte[] WriteRadar(
+        DateTimeOffset utcTime, IReadOnlyList<RadarDocumentObject> objects, IReadOnlyList<GroundTruthDeletion>? deleted = null)
+    {
+        var buffer = new MemoryStream();
+        using (var writer = XmlWriter.Create(buffer, Settings))
+        {
+            const string tt = OnvifNamespaces.Schema;
+            writer.WriteStartDocument();
+            writer.WriteStartElement("tt", "MetadataStream", tt);
+            writer.WriteAttributeString("xmlns", "ons", null, OnvifNamespaces.Extension);
+            writer.WriteStartElement("VideoAnalytics", tt);
+            writer.WriteStartElement("Frame", tt);
+            writer.WriteAttributeString("UtcTime", UtcTime(utcTime));
+            foreach (var obj in objects) WriteRadarObject(writer, obj);
+            if (deleted is { Count: > 0 })
+            {
+                writer.WriteStartElement("ObjectTree", tt);
+                foreach (var gone in deleted)
+                {
+                    writer.WriteStartElement("Delete", tt);
+                    writer.WriteAttributeString("ObjectId", gone.ObjectId.ToString(CultureInfo.InvariantCulture));
+                    writer.WriteAttributeString("UUID", gone.Uuid);
+                    writer.WriteEndElement();
+                }
+                writer.WriteEndElement();
+            }
+            writer.WriteEndElement();
+            writer.WriteEndElement();
+            writer.WriteEndElement();
+        }
+        return buffer.ToArray();
+    }
+
+    // The deterministic sample frame GetSupportedMetadata returns: one person and one vehicle, built
+    // by the same writer as the stream.
+    public static byte[] WriteSampleFrame() => WriteRadar(SampleTime,
+    [
+        new RadarDocumentObject(1,
+            new GroundTruthObject("walker-1", GroundTruthClass.Person,
+                new Vec3(-10, 0, 0), new Vec3(1.4f, 0, 0), new Orientation3D(90, 0, 0),
+                PersonMesh.Dimensions(1.75f), new GeoPosition(39.2, -77.35, 0)),
+            new FrameBox(-0.2f, -0.1f, -0.18f, -0.05f)),
+        new RadarDocumentObject(2,
+            new GroundTruthObject("vehicle-1", GroundTruthClass.Vehicle,
+                new Vec3(10, 0, 0), new Vec3(8, 0, 0), new Orientation3D(90, 0, 0),
+                new Vec3(1.8f, 1.45f, 4.4f), new GeoPosition(39.2, -77.35, 0)),
+            new FrameBox(0.1f, 0.05f, 0.12f, 0.09f)),
+    ]);
+
+    // The tt:Frame of the sample frame, for the Analytics service's MetadataInfo.
+    public static SchemaFrame SampleFrame()
+    {
+        var document = XDocument.Parse(Encoding.UTF8.GetString(WriteSampleFrame()));
+        var frame = document.Descendants(XName.Get("Frame", OnvifNamespaces.Schema)).Single();
+        return (SchemaFrame)FrameSerializer.Deserialize(frame.CreateReader())!;
+    }
+
     private static void WriteObject(XmlWriter writer, TrackedObject obj)
     {
         const string tt = OnvifNamespaces.Schema;
-        var box = obj.Box;
         writer.WriteStartElement("Object", tt);
         writer.WriteAttributeString("ObjectId", obj.ObjectId.ToString(CultureInfo.InvariantCulture));
         writer.WriteStartElement("Appearance", tt);
+        WriteShape(writer, obj.Box);
+        string type = obj.Kind == DetectionKind.Vehicle ? "Vehicle" : "Human";
+        WriteClass(writer, type, type);
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+    }
 
+    private static void WriteRadarObject(XmlWriter writer, RadarDocumentObject obj)
+    {
+        const string tt = OnvifNamespaces.Schema;
+        const string ons = OnvifNamespaces.Extension;
+        var truth = obj.Object;
+        writer.WriteStartElement("Object", tt);
+        writer.WriteAttributeString("ObjectId", obj.ObjectId.ToString(CultureInfo.InvariantCulture));
+        writer.WriteAttributeString("UUID", truth.Id);
+
+        writer.WriteStartElement("Appearance", tt);
+        WriteShape(writer, obj.Box);
+        // The metadata schema's ClassCandidate Type enumeration spells the vehicle value "Vehical";
+        // tt:Type (a free string) carries the proper "Vehicle".
+        WriteClass(writer, truth.Class == GroundTruthClass.Vehicle ? "Vehical" : "Human",
+            truth.Class == GroundTruthClass.Vehicle ? "Vehicle" : "Human");
+
+        writer.WriteStartElement("Extension", tt);
+        writer.WriteStartElement("ons", "GroundTruth", ons);
+        WriteVec(writer, ons, "Position", truth.Position);
+        WriteVec(writer, ons, "Velocity", truth.Velocity);
+        writer.WriteStartElement("ons", "Dimensions", ons);
+        writer.WriteAttributeString("width", Number(truth.Dimensions.X));
+        writer.WriteAttributeString("height", Number(truth.Dimensions.Y));
+        writer.WriteAttributeString("depth", Number(truth.Dimensions.Z));
+        writer.WriteEndElement();
+        writer.WriteStartElement("ons", "Orientation", ons);
+        writer.WriteAttributeString("yaw", Number(truth.Orientation.Yaw));
+        writer.WriteAttributeString("pitch", Number(truth.Orientation.Pitch));
+        writer.WriteAttributeString("roll", Number(truth.Orientation.Roll));
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+
+        writer.WriteStartElement("GeoLocation", tt);
+        writer.WriteAttributeString("lat", Geo(truth.Geo.Latitude));
+        writer.WriteAttributeString("lon", Geo(truth.Geo.Longitude));
+        writer.WriteAttributeString("elevation", Number((float)truth.Geo.Elevation));
+        writer.WriteEndElement();
+        writer.WriteEndElement(); // Appearance
+
+        writer.WriteStartElement("Behaviour", tt);
+        writer.WriteElementString("Speed", tt, Number(truth.Speed));
+        if (truth.Direction is { } direction)
+        {
+            writer.WriteStartElement("Direction", tt);
+            writer.WriteAttributeString("yaw", Number(direction.Yaw));
+            writer.WriteEndElement();
+        }
+        writer.WriteEndElement();
+
+        writer.WriteEndElement(); // Object
+    }
+
+    private static void WriteShape(XmlWriter writer, FrameBox box)
+    {
+        const string tt = OnvifNamespaces.Schema;
         writer.WriteStartElement("Shape", tt);
         writer.WriteStartElement("BoundingBox", tt);
         writer.WriteAttributeString("left", Number(box.Left));
@@ -72,11 +206,14 @@ public static class MetadataDocument
         writer.WriteAttributeString("y", Number(box.CenterY));
         writer.WriteEndElement();
         writer.WriteEndElement();
+    }
 
-        string type = obj.Kind == DetectionKind.Vehicle ? "Vehicle" : "Human";
+    private static void WriteClass(XmlWriter writer, string candidate, string type)
+    {
+        const string tt = OnvifNamespaces.Schema;
         writer.WriteStartElement("Class", tt);
         writer.WriteStartElement("ClassCandidate", tt);
-        writer.WriteElementString("Type", tt, type);
+        writer.WriteElementString("Type", tt, candidate);
         writer.WriteElementString("Likelihood", tt, "1");
         writer.WriteEndElement();
         writer.WriteStartElement("Type", tt);
@@ -84,11 +221,22 @@ public static class MetadataDocument
         writer.WriteString(type);
         writer.WriteEndElement();
         writer.WriteEndElement();
+    }
 
-        writer.WriteEndElement();
+    private static void WriteVec(XmlWriter writer, string ns, string name, Vec3 v)
+    {
+        writer.WriteStartElement("ons", name, ns);
+        writer.WriteAttributeString("x", Number(v.X));
+        writer.WriteAttributeString("y", Number(v.Y));
+        writer.WriteAttributeString("z", Number(v.Z));
         writer.WriteEndElement();
     }
 
+    private static string UtcTime(DateTimeOffset utcTime) =>
+        utcTime.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+
     // Three decimals: the frame is 2 units wide, so a thousandth is about a pixel at the widest frame (2040).
     private static string Number(float value) => MathF.Round(value, 3).ToString("0.###", CultureInfo.InvariantCulture);
+
+    private static string Geo(double value) => value.ToString("0.##########", CultureInfo.InvariantCulture);
 }

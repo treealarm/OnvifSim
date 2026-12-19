@@ -23,10 +23,10 @@ public sealed partial class SearchHandlers(OnvifRequestContext context)
     private static readonly ConcurrentDictionary<string, Search> Searches = new();
     private static readonly TimeSpan DefaultKeepAlive = TimeSpan.FromSeconds(60);
 
-    // Capabilities7 is tse:Capabilities.
+    // Capabilities8 is tse:Capabilities.
     public GetServiceCapabilitiesResponse GetServiceCapabilities(GetServiceCapabilitiesRequest request) => new()
     {
-        Capabilities = new Capabilities7
+        Capabilities = new Capabilities8
         {
             MetadataSearch = false, MetadataSearchSpecified = true,
             GeneralStartEvents = false, GeneralStartEventsSpecified = true,

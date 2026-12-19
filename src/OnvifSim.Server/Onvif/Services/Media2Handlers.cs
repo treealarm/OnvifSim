@@ -158,6 +158,13 @@ public sealed class Media2Handlers(OnvifRequestContext context)
         return new GetAnalyticsConfigurationsResponse { Configurations = [AnalyticsConfiguration(context)] };
     }
 
+    public SetSynchronizationPointResponse SetSynchronizationPoint(SetSynchronizationPointRequest request)
+    {
+        CheckProfile(context, request.ProfileToken);
+        SynchronizationPoint.Request(context);
+        return new SetSynchronizationPointResponse();
+    }
+
     public GetOSDsResponse GetOSDs(GetOSDsRequest request) => new() { OSDs = [] };
 
     public GetOSDOptionsResponse GetOSDOptions(GetOSDOptionsRequest request)

@@ -139,7 +139,8 @@ public sealed class CameraStreams(
         var lastSent = DateTimeOffset.MinValue;
         await foreach (var frame in looks.Frames.ReadAllAsync(cancellationToken))
         {
-            if (IsWorthSending(frame, previous, lastSent))
+            bool synchronize = camera.TakeSynchronizationPoint();
+            if (synchronize || IsWorthSending(frame, previous, lastSent))
             {
                 batch.Clear();
                 MetadataPacketizer.Packetize(sender.Stream, MetadataDocument.Write(frame), Stopwatch.GetTimestamp(), batch);

@@ -9,9 +9,9 @@ using OnvifSim.World;
 
 namespace OnvifSim.Onvif;
 
-// WS-Discovery (the 2005/04 draft ONVIF uses) on UDP 3702. Every camera is a device of its own: a Probe
-// gets one ProbeMatches message per camera (clients such as OnvifLib read only the first match of a
-// message), and cameras announce themselves with Hello and Bye as they come and go.
+// WS-Discovery (the 2005/04 draft ONVIF uses) on UDP 3702. Every camera and radar is a device of its
+// own: a Probe gets one ProbeMatches message per device (clients such as OnvifLib read only the first
+// match of a message), and devices announce themselves with Hello and Bye as they come and go.
 //
 // XAddrs carry the address the client can reach the simulator on: the configured advertise host, or
 // the local address of the route back to the sender.
@@ -37,9 +37,11 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
     private readonly long _instanceId = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     private long _messageNumber;
     private Socket? _socket;
-    // Cameras announced with Hello, with the bind address (null: every interface) and port each was
+    private sealed record Announced(string Id, IReadOnlyList<string> Scopes, string? Address, int Port);
+
+    // Devices announced with Hello, with the bind address (null: every interface) and port each was
     // announced with.
-    private readonly Dictionary<string, (string? Address, int Port)> _announced = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Announced> _announced = new(StringComparer.OrdinalIgnoreCase);
 
     public override Task StartAsync(CancellationToken cancellationToken)
     {
@@ -117,42 +119,56 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
         var probe = document.Root?.Element(Soap + "Body")?.Element(Disc + "Probe");
         if (probe == null) return;
         var messageId = document.Root!.Element(Soap + "Header")?.Element(Wsa + "MessageID")?.Value.Trim();
-        if (!AsksForCameras(probe)) return;
+        if (!AsksForDevices(probe)) return;
 
         var routeAddress = AdvertisedAddress(sender.Address);
         var requestedScopes = SplitList(probe.Element(Disc + "Scopes")?.Value);
         int answered = 0;
-        foreach (var camera in scene.Current.World.Cameras)
+        foreach (var (id, scopes, online) in DiscoverableDevices())
         {
-            if (host.PortOf(camera.Id) is not { } port || !network.IsOnline(camera.Id)) continue;
-            var scopes = CameraIdentity.Scopes(camera);
+            if (host.PortOf(id) is not { } port || !online) continue;
             if (!requestedScopes.All(r => scopes.Any(s => s.StartsWith(r, StringComparison.OrdinalIgnoreCase)))) continue;
-            var address = host.AddressOf(camera.Id) ?? routeAddress;
+            var address = host.AddressOf(id) ?? routeAddress;
             var match = Envelope(
                 Header("http://schemas.xmlsoap.org/ws/2005/04/discovery/ProbeMatches", AnonymousRole, messageId),
-                new XElement(Disc + "ProbeMatches", new XElement(Disc + "ProbeMatch", Description(camera, address, port))));
+                new XElement(Disc + "ProbeMatches", new XElement(Disc + "ProbeMatch", Description(id, scopes, address, port))));
             _socket!.SendTo(match, sender);
             answered++;
         }
-        logger.LogDebug("WS-Discovery: Probe from {Sender}, {Count} camera(s) answered", sender, answered);
+        logger.LogDebug("WS-Discovery: Probe from {Sender}, {Count} device(s) answered", sender, answered);
     }
 
-    // An empty Types matches everything; otherwise a camera matches NetworkVideoTransmitter or Device.
-    // Prefixes vary between clients, so types are compared by local name.
-    private static bool AsksForCameras(XElement probe)
+    // Cameras and radars as WS-Discovery sees them; only a camera can be offline in the simulated network.
+    private IEnumerable<(string Id, IReadOnlyList<string> Scopes, bool Online)> DiscoverableDevices()
+    {
+        var world = scene.Current.World;
+        foreach (var camera in world.Cameras)
+            yield return (camera.Id, DeviceIdentity.Scopes(camera), network.IsOnline(camera.Id));
+        foreach (var radar in world.Radars)
+            yield return (radar.Id, DeviceIdentity.Scopes(radar), true);
+    }
+
+    // An empty Types matches everything; otherwise a device matches NetworkVideoTransmitter or Device.
+    // Prefixes vary between clients, so types are compared by local name. A radar advertises both
+    // types per the M0 decision, so the same rule answers for both kinds.
+    private static bool AsksForDevices(XElement probe)
     {
         var types = SplitList(probe.Element(Disc + "Types")?.Value);
         return types.Length == 0 || types.Any(t => t.Split(':').Last() is "NetworkVideoTransmitter" or "Device");
     }
 
-    // Hello for cameras that started serving (or moved), Bye for those that stopped, on every interface.
+    // Hello for devices that started serving (or moved), Bye for those that stopped, on every interface.
     private void Announce()
     {
         if (_socket == null) return;
-        var serving = scene.Current.World.Cameras
-            .Select(c => (Camera: c, Port: host.PortOf(c.Id), Address: host.AddressOf(c.Id)))
-            .Where(c => c.Port != null)
-            .ToDictionary(c => c.Camera.Id, c => (c.Camera, Address: c.Address, Port: c.Port!.Value), StringComparer.OrdinalIgnoreCase);
+        var serving = new Dictionary<string, Announced>(StringComparer.OrdinalIgnoreCase);
+        var world = scene.Current.World;
+        foreach (var camera in world.Cameras)
+            if (host.PortOf(camera.Id) is { } port)
+                serving[camera.Id] = new Announced(camera.Id, DeviceIdentity.Scopes(camera), host.AddressOf(camera.Id), port);
+        foreach (var radar in world.Radars)
+            if (host.PortOf(radar.Id) is { } port)
+                serving[radar.Id] = new Announced(radar.Id, DeviceIdentity.Scopes(radar), host.AddressOf(radar.Id), port);
         lock (_announced)
         {
             foreach (var gone in _announced.Keys.Where(id => !serving.ContainsKey(id)).ToList())
@@ -160,27 +176,32 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
                 SendToGroup(Bye(gone));
                 _announced.Remove(gone);
             }
-            foreach (var (id, (camera, bindAddress, port)) in serving)
+            foreach (var (id, device) in serving)
             {
-                if (_announced.TryGetValue(id, out var announced) && announced == (bindAddress, port)) continue;
+                if (_announced.TryGetValue(id, out var announced) && announced.Address == device.Address && announced.Port == device.Port) continue;
                 foreach (var address in MulticastInterfaces())
                     SendToGroup(Envelope(
                         Header("http://schemas.xmlsoap.org/ws/2005/04/discovery/Hello", DiscoveryUrn, null),
-                        new XElement(Disc + "Hello", Description(camera, bindAddress ?? AdvertisedAddress(address), port))), address);
-                _announced[id] = (bindAddress, port);
+                        new XElement(Disc + "Hello", Description(device.Id, device.Scopes, device.Address ?? AdvertisedAddress(address), device.Port))), address);
+                _announced[id] = device;
             }
         }
     }
 
-    private byte[] Bye(string cameraId) => Envelope(
+    private byte[] Bye(string deviceId) => Envelope(
         Header("http://schemas.xmlsoap.org/ws/2005/04/discovery/Bye", DiscoveryUrn, null),
-        new XElement(Disc + "Bye", EndpointReference(cameraId)));
+        new XElement(Disc + "Bye", EndpointReference(deviceId)));
 
-    private static object[] Description(CameraModel camera, string address, int port) =>
+    // M0 decision: the radar advertises dn:NetworkVideoTransmitter tds:Device in ProbeMatch so that
+    // ta_vms (OnvifLib.WsDiscovery probes only for NetworkVideoTransmitter) discovers it; its scopes
+    // stay without Profile/M and without Network_Video_Transmitter.
+    private const string DeviceTypes = "dn:NetworkVideoTransmitter tds:Device";
+
+    private static object[] Description(string deviceId, IReadOnlyList<string> scopes, string address, int port) =>
     [
-        EndpointReference(camera.Id),
-        new XElement(Disc + "Types", "dn:NetworkVideoTransmitter tds:Device"),
-        new XElement(Disc + "Scopes", string.Join(" ", CameraIdentity.Scopes(camera))),
+        EndpointReference(deviceId),
+        new XElement(Disc + "Types", DeviceTypes),
+        new XElement(Disc + "Scopes", string.Join(" ", scopes)),
         new XElement(Disc + "XAddrs", $"http://{Authority(address, port)}/onvif/device_service"),
         new XElement(Disc + "MetadataVersion", 1),
     ];
@@ -188,8 +209,8 @@ public sealed class WsDiscoveryResponder(SimOptions options, SceneState scene, O
     // An IPv6 address needs brackets in a URL; IPv4 and names do not.
     private static string Authority(string address, int port) => address.Contains(':') ? $"[{address}]:{port}" : $"{address}:{port}";
 
-    private static XElement EndpointReference(string cameraId) =>
-        new(Wsa + "EndpointReference", new XElement(Wsa + "Address", CameraIdentity.EndpointReference(cameraId)));
+    private static XElement EndpointReference(string deviceId) =>
+        new(Wsa + "EndpointReference", new XElement(Wsa + "Address", DeviceIdentity.EndpointReference(deviceId)));
 
     private XElement Header(string action, string to, string? relatesTo) =>
         new(Soap + "Header",

@@ -9,10 +9,10 @@ namespace OnvifSim.Onvif.Services;
 [OnvifService(typeof(ReplayPort), "replay_service", 21, 12)]
 public sealed class ReplayHandlers(OnvifRequestContext context)
 {
-    // Capabilities8 is trp:Capabilities.
+    // Capabilities9 is trp:Capabilities.
     public GetServiceCapabilitiesResponse GetServiceCapabilities(GetServiceCapabilitiesRequest request) => new()
     {
-        Capabilities = new Capabilities8
+        Capabilities = new Capabilities9
         {
             ReversePlayback = false, ReversePlaybackSpecified = true,
             SessionTimeoutRange = [1, 60],

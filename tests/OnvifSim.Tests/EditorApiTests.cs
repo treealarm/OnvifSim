@@ -26,7 +26,7 @@ public class EditorApiTests(SimFactory factory) : IClassFixture<SimFactory>
     {
         var client = factory.CreateClient();
         var about = await GetJson(client, "/api/about");
-        Assert.Equal(CameraIdentity.FirmwareVersion, about.GetProperty("version").GetString());
+        Assert.Equal(DeviceIdentity.FirmwareVersion, about.GetProperty("version").GetString());
         var builtAt = about.GetProperty("builtAt").GetString();
         Assert.True(DateTimeOffset.TryParse(builtAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _),
             $"builtAt '{builtAt}' is not an ISO time");

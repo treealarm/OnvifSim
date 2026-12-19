@@ -101,6 +101,7 @@ internal static class OnvifNamespaces
     public const string Media2 = "http://www.onvif.org/ver20/media/wsdl";
     public const string Ptz = "http://www.onvif.org/ver20/ptz/wsdl";
     public const string Imaging = "http://www.onvif.org/ver20/imaging/wsdl";
+    public const string Analytics = "http://www.onvif.org/ver20/analytics/wsdl";
     public const string Errors = "http://www.onvif.org/ver10/error";
     public const string Events = "http://www.onvif.org/ver10/events/wsdl";
     public const string Recording = "http://www.onvif.org/ver10/recording/wsdl";
@@ -120,6 +121,7 @@ internal static class OnvifNamespaces
         new XmlQualifiedName("tr2", Media2),
         new XmlQualifiedName("tptz", Ptz),
         new XmlQualifiedName("timg", Imaging),
+        new XmlQualifiedName("tana", Analytics),
         new XmlQualifiedName("tev", Events),
         new XmlQualifiedName("trc", Recording),
         new XmlQualifiedName("tse", Search),

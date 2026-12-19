@@ -19,6 +19,13 @@ public sealed class CameraAnalytics(string cameraId, SceneState scene, PtzSimula
     private readonly Lock _gate = new();
     private readonly List<Channel<AnalyticsFrame>> _subscribers = [];
     private CancellationTokenSource? _cts;
+    private int _synchronizationPoint;
+
+    // Media2 SetSynchronizationPoint: the next metadata document repeats the current state even if
+    // the stream would otherwise skip it as unchanged.
+    public void RequestSynchronizationPoint() => Interlocked.Exchange(ref _synchronizationPoint, 1);
+
+    public bool TakeSynchronizationPoint() => Interlocked.Exchange(ref _synchronizationPoint, 0) != 0;
 
     public Subscription Subscribe()
     {

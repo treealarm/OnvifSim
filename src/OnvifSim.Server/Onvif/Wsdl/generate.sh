@@ -32,6 +32,7 @@ cd "$work/proj"
     -n "http://www.onvif.org/ver20/media/wsdl,OnvifSim.Onvif.Wsdl.Media2" \
     -n "http://www.onvif.org/ver20/ptz/wsdl,OnvifSim.Onvif.Wsdl.Ptz" \
     -n "http://www.onvif.org/ver20/imaging/wsdl,OnvifSim.Onvif.Wsdl.Imaging" \
+    -n "http://www.onvif.org/ver20/analytics/wsdl,OnvifSim.Onvif.Wsdl.Analytics" \
     -n "http://www.onvif.org/ver10/events/wsdl,OnvifSim.Onvif.Wsdl.Events" \
     -n "http://www.onvif.org/ver10/recording/wsdl,OnvifSim.Onvif.Wsdl.Recording" \
     -n "http://www.onvif.org/ver10/search/wsdl,OnvifSim.Onvif.Wsdl.Search" \
@@ -43,4 +44,23 @@ cd "$work/proj"
 [ -f out/OnvifContracts.cs ] || { cat svcutil.log; exit 1; }
 
 cp out/OnvifContracts.cs "$here/OnvifContracts.cs"
+# svcutil flattens tt:Polygon (a sequence of tt:Point) in ShapeDescriptor into Vector[][], which
+# XmlSerializer cannot generate a serializer for; keep the element opaque so tt:Frame (and with it
+# Analytics GetSupportedMetadata's SampleFrame) serializes.
+python3 - "$here/OnvifContracts.cs" <<'PATCH'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+text = text.replace(
+    "        private Vector[][] polygonField;",
+    "        private System.Xml.XmlElement[] polygonField;", 1)
+text = text.replace(
+    "        [System.Xml.Serialization.XmlArrayAttribute(Order=2)]\n"
+    "        [System.Xml.Serialization.XmlArrayItemAttribute(\"Point\", typeof(Vector), IsNullable=false)]\n"
+    "        public Vector[][] Polygon",
+    "        [System.Xml.Serialization.XmlElementAttribute(\"Polygon\", Order=2)]\n"
+    "        public System.Xml.XmlElement[] Polygon", 1)
+path.write_text(text)
+PATCH
 echo "Wrote $here/OnvifContracts.cs (ONVIF specs $SPECS_TAG, dotnet-svcutil $SVCUTIL_VERSION)"
