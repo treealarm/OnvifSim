@@ -1,12 +1,13 @@
 namespace OnvifSim.World;
 
-// Where a walker is on the ground, which way they face (degrees clockwise from north) and how far
-// through a stride they are (0..1: a full cycle of both legs).
-public readonly record struct WalkerPose(float X, float Z, float Heading, float StridePhase);
+// Where a walker is on the ground, which way they face (degrees clockwise from north), how far
+// through a stride they are (0..1: a full cycle of both legs) and whether they are actually moving.
+public readonly record struct WalkerPose(float X, float Z, float Heading, float StridePhase, bool Moving);
 
-// Where something travelling a route is at a moment, and how far it has travelled since the clock began.
-// Walkers use the distance for their stride; vehicles only need the place and the heading.
-public readonly record struct RoutePose(float X, float Z, float Heading, double Walked);
+// Where something travelling a route is at a moment, how far it has travelled since the clock began
+// and whether it is moving at all. Walkers use the distance for their stride; vehicles only need the
+// place and the heading.
+public readonly record struct RoutePose(float X, float Z, float Heading, double Walked, bool Moving);
 
 // A route walked at a steady pace from the start of the clock, so the same moment always gives the same
 // place, wherever it is asked. A single point stands still; a loop comes back to the start, a reverse
@@ -32,7 +33,7 @@ public static class RouteMotion
                 continue;
             }
             float t = segment == 0 ? 0 : (float)(along / segment);
-            return new RoutePose(from.X + (to.X - from.X) * t, from.Z + (to.Z - from.Z) * t, HeadingOf(from, to), walked);
+            return new RoutePose(from.X + (to.X - from.X) * t, from.Z + (to.Z - from.Z) * t, HeadingOf(from, to), walked, Moving: true);
         }
         return Standing(route);
     }
@@ -52,7 +53,7 @@ public static class RouteMotion
     {
         if (route.Count == 0) return default;
         float heading = route.Count > 1 ? HeadingOf(route[0], route[1]) : 0;
-        return new RoutePose(route[0].X, route[0].Z, heading, 0);
+        return new RoutePose(route[0].X, route[0].Z, heading, 0, Moving: false);
     }
 
     private static double Distance(GroundPoint a, GroundPoint b) => Math.Sqrt((b.X - a.X) * (double)(b.X - a.X) + (b.Z - a.Z) * (double)(b.Z - a.Z));
@@ -71,7 +72,7 @@ public static class WalkerMotion
     public static WalkerPose PoseAt(WalkerModel walker, DateTimeOffset time)
     {
         var pose = RouteMotion.PoseAt(walker.Route, walker.Speed, walker.Return, time);
-        return new WalkerPose(pose.X, pose.Z, pose.Heading, (float)(pose.Walked / StrideLength % 1));
+        return new WalkerPose(pose.X, pose.Z, pose.Heading, (float)(pose.Walked / StrideLength % 1), pose.Moving);
     }
 }
 

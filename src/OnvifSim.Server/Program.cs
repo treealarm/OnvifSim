@@ -1,6 +1,7 @@
 using OnvifSim;
 using OnvifSim.Analytics;
 using OnvifSim.Editor;
+using OnvifSim.GroundTruth;
 using OnvifSim.Onvif;
 using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Services;
@@ -67,6 +68,7 @@ builder.Services.AddSingleton<DeviceIoController>();
 builder.Services.AddSingleton(sp => H264Support.Detect(options, sp.GetRequiredService<ILogger<H264Support>>()));
 builder.Services.AddSingleton<FeedManager>();
 builder.Services.AddSingleton<AnalyticsManager>();
+builder.Services.AddSingleton<GroundTruthProvider>();
 builder.Services.AddSingleton<PullPoints>();
 builder.Services.AddSingleton<RecordingLog>();
 builder.Services.AddSingleton<CameraNetwork>();
