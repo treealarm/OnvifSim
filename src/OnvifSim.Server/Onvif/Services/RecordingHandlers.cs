@@ -17,10 +17,10 @@ public sealed class RecordingHandlers(OnvifRequestContext context)
     private const string Active = "Active";
     private const string Idle = "Idle";
 
-    // Capabilities6 is trc:Capabilities: svcutil numbers classes whose names other namespaces took.
+    // Capabilities7 is trc:Capabilities: svcutil numbers classes whose names other namespaces took.
     public GetServiceCapabilitiesResponse GetServiceCapabilities(GetServiceCapabilitiesRequest request) => new()
     {
-        Capabilities = new Capabilities6
+        Capabilities = new Capabilities7
         {
             DynamicRecordings = false, DynamicRecordingsSpecified = true,
             DynamicTracks = false, DynamicTracksSpecified = true,

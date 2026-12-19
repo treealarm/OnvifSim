@@ -3,100 +3,26 @@ using System.Net.Sockets;
 using OnvifSim.Onvif.Wsdl;
 using OnvifSim.Onvif.Wsdl.Device;
 using OnvifSim.Onvif.Soap;
-using OnvifSim.Rendering;
-using OnvifSim.World;
 
 namespace OnvifSim.Onvif.Services;
 
-// Device management (ONVIF Core): identity, clock, services and capabilities, and a read-only view of
-// network settings. The simulated network is the address the request arrived on; nothing here can be
-// reconfigured, so setters only accept the current values.
-[OnvifService(typeof(Device), "device_service", 21, 12)]
+// Device management (ONVIF Core) shared by cameras and radars: identity, clock, services and
+// capabilities, and a read-only view of network settings. The simulated network is the address the
+// request arrived on; nothing here can be reconfigured, so setters only accept the current values.
+// Operations that only a camera has (geo location, relay outputs) live in CameraDeviceHandlers.
+[OnvifService(typeof(Device), "device_service", 21, 12, Kinds = new[] { OnvifDeviceKind.Camera, OnvifDeviceKind.Radar })]
 public sealed class DeviceHandlers(OnvifRequestContext context)
 {
-    private CameraModel Camera => context.Camera;
+    private bool IsRadar => context.IsRadar;
 
     public GetDeviceInformationResponse GetDeviceInformation(GetDeviceInformationRequest request) => new()
     {
-        Manufacturer = CameraIdentity.Manufacturer,
-        Model = CameraIdentity.Model(Camera),
-        FirmwareVersion = CameraIdentity.FirmwareVersion,
-        SerialNumber = Camera.Id,
-        HardwareId = CameraIdentity.HardwareId(Camera),
+        Manufacturer = DeviceIdentity.Manufacturer,
+        Model = IsRadar ? DeviceIdentity.Model(context.Radar) : DeviceIdentity.Model(context.Camera),
+        FirmwareVersion = DeviceIdentity.FirmwareVersion,
+        SerialNumber = context.Device.Id,
+        HardwareId = IsRadar ? DeviceIdentity.HardwareId(context.Radar) : DeviceIdentity.HardwareId(context.Camera),
     };
-
-    // Where the camera is on the Earth. The world has one geo anchor (Geo), so the answer is its pose
-    // through that frame; the camera on a vehicle follows the vehicle, and its location changes with
-    // the clock. Fixed cameras can be moved by SetGeoLocation; a vehicle-mounted one cannot.
-    public GetGeoLocationResponse GetGeoLocation(GetGeoLocationRequest request)
-    {
-        var world = context.Store.Current;
-        var pose = CameraPose.From(Camera, world, DateTimeOffset.UtcNow, Camera.Ptz?.Position ?? default);
-        var geo = WorldGeo.ToGeo(world, new Vec3(pose.Position.X, pose.Position.Y, pose.Position.Z));
-        return new GetGeoLocationResponse
-        {
-            Location =
-            [
-                new LocationEntity
-                {
-                    Entity = "Device",
-                    Token = Camera.Id,
-                    Fixed = string.IsNullOrEmpty(Camera.MountedOnVehicleId),
-                    FixedSpecified = true,
-                    GeoLocation = new GeoLocation
-                    {
-                        lon = geo.Longitude, lonSpecified = true,
-                        lat = geo.Latitude, latSpecified = true,
-                        elevation = (float)geo.Elevation, elevationSpecified = true,
-                    },
-                    GeoOrientation = new GeoOrientation
-                    {
-                        yaw = WorldGeo.TrueHeading(world, pose.Heading), yawSpecified = true,
-                        pitch = pose.Pitch, pitchSpecified = true,
-                        roll = pose.Roll, rollSpecified = true,
-                    },
-                },
-            ],
-        };
-    }
-
-    // The request names the camera's place on the Earth. It is converted into the world's metres and
-    // the fixed camera is moved there, provided that place is inside the terrain and not below its
-    // ground; the world's geo anchor itself never moves. The orientation in the request is ignored:
-    // the camera's mount sets where it looks.
-    public SetGeoLocationResponse SetGeoLocation(SetGeoLocationRequest request)
-    {
-        var location = request.Location?.FirstOrDefault(l => string.Equals(l.Entity, "Device", StringComparison.OrdinalIgnoreCase))
-            ?? request.Location?.FirstOrDefault();
-        var geo = location?.GeoLocation
-            ?? throw OnvifFault.InvalidArgValue("SetGeoLocation needs a Device location.");
-        if (!geo.latSpecified || !geo.lonSpecified)
-            throw OnvifFault.InvalidArgValue("SetGeoLocation needs both a latitude and a longitude.");
-        if (geo.lat is < -90 or > 90 || geo.lon is < -180 or > 180)
-            throw OnvifFault.InvalidArgValue($"Latitude {geo.lat} / longitude {geo.lon} is outside the Earth.");
-        if (!string.IsNullOrEmpty(Camera.MountedOnVehicleId))
-            throw OnvifFault.ActionNotSupported("SetGeoLocation on a camera mounted on a vehicle");
-
-        var world = context.Store.Current;
-        var currentEye = CameraPose.From(Camera, world, DateTimeOffset.UtcNow, Camera.Ptz?.Position ?? default).Position.Y;
-        var target = WorldGeo.ToWorld(world, geo.lat, geo.lon, geo.elevationSpecified ? geo.elevation : currentEye);
-        var half = world.Terrain.Size / 2;
-        if (Math.Abs(target.X) > half || Math.Abs(target.Z) > half)
-            throw OnvifFault.InvalidArgValue("The requested location is outside the world.");
-        if (target.Y < new Terrain(world.Terrain).HeightAt(target.X, target.Z))
-            throw OnvifFault.InvalidArgValue("The requested location is below the ground.");
-
-        context.Store.Update(w =>
-        {
-            var camera = w.Cameras.FirstOrDefault(c => string.Equals(c.Id, Camera.Id, StringComparison.OrdinalIgnoreCase))
-                ?? throw OnvifFault.InvalidArgValue($"No camera with id '{Camera.Id}'.");
-            camera.Position = new Vec3(
-                target.X,
-                target.Y - new Terrain(w.Terrain).HeightAt(target.X, target.Z),
-                target.Z);
-        });
-        return new SetGeoLocationResponse();
-    }
 
     // The simulator's clock is the host's, kept by NTP and reported as UTC.
     [PreAuth]
@@ -132,13 +58,17 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
     {
         Capabilities = new DeviceServiceCapabilities
         {
-            Network = new NetworkCapabilities
-            {
-                IPFilter = false, IPFilterSpecified = true,
-                ZeroConfiguration = false, ZeroConfigurationSpecified = true,
-                IPVersion6 = false, IPVersion6Specified = true,
-                DynDNS = false, DynDNSSpecified = true,
-            },
+            // A radar is an analytics device, not a network video device: it advertises no network
+            // configuration of its own.
+            Network = IsRadar
+                ? null
+                : new NetworkCapabilities
+                {
+                    IPFilter = false, IPFilterSpecified = true,
+                    ZeroConfiguration = false, ZeroConfigurationSpecified = true,
+                    IPVersion6 = false, IPVersion6Specified = true,
+                    DynDNS = false, DynDNSSpecified = true,
+                },
             Security = new SecurityCapabilities
             {
                 UsernameToken = true, UsernameTokenSpecified = true,
@@ -153,20 +83,23 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
                 SystemLogging = false, SystemLoggingSpecified = true,
                 HttpFirmwareUpgrade = false, HttpFirmwareUpgradeSpecified = true,
                 StorageConfiguration = false, StorageConfigurationSpecified = true,
-                GeoLocationEntries = 1, GeoLocationEntriesSpecified = true,
+                GeoLocationEntries = IsRadar ? 0 : 1, GeoLocationEntriesSpecified = true,
             },
             Misc = new MiscCapabilities(),
         },
     };
 
-    // The legacy (ONVIF 1.x) way to find services; Media here is Media1.
+    // The legacy (ONVIF 1.x) way to find services; Media here is Media1. A radar has only the Device
+    // service in this vocabulary: Media2 and Analytics are not among the legacy categories.
     [PreAuth]
     public GetCapabilitiesResponse GetCapabilities(GetCapabilitiesRequest request)
     {
         var categories = request.Category is { Length: > 0 } c ? c : [CapabilityCategory.All];
-        CapabilityCategory[] offered = context.HasPtz
-            ? [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging, CapabilityCategory.PTZ]
-            : [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging];
+        CapabilityCategory[] offered = IsRadar
+            ? [CapabilityCategory.All, CapabilityCategory.Device]
+            : context.HasPtz
+                ? [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging, CapabilityCategory.PTZ]
+                : [CapabilityCategory.All, CapabilityCategory.Device, CapabilityCategory.Events, CapabilityCategory.Media, CapabilityCategory.Imaging];
         var unsupported = categories.Except(offered).ToList();
         if (unsupported.Count > 0)
             throw OnvifFault.NoSuchService($"The device has no {string.Join(", ", unsupported)} service.");
@@ -177,7 +110,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
             Capabilities = new Capabilities
             {
                 Device = Wants(CapabilityCategory.Device) ? DeviceCapabilities() : null,
-                Events = Wants(CapabilityCategory.Events)
+                Events = !IsRadar && Wants(CapabilityCategory.Events)
                     ? new EventCapabilities
                     {
                         XAddr = context.XAddr("event_service"),
@@ -186,11 +119,11 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
                         WSPausableSubscriptionManagerInterfaceSupport = false,
                     }
                     : null,
-                Media = Wants(CapabilityCategory.Media) ? MediaCapabilities() : null,
-                Imaging = Wants(CapabilityCategory.Imaging) ? new ImagingCapabilities { XAddr = context.XAddr("imaging_service") } : null,
-                PTZ = context.HasPtz && Wants(CapabilityCategory.PTZ) ? new PTZCapabilities { XAddr = context.XAddr("ptz_service") } : null,
+                Media = !IsRadar && Wants(CapabilityCategory.Media) ? MediaCapabilities() : null,
+                Imaging = !IsRadar && Wants(CapabilityCategory.Imaging) ? new ImagingCapabilities { XAddr = context.XAddr("imaging_service") } : null,
+                PTZ = !IsRadar && context.HasPtz && Wants(CapabilityCategory.PTZ) ? new PTZCapabilities { XAddr = context.XAddr("ptz_service") } : null,
                 // Profile G's services have no category of their own; All brings them along.
-                Extension = Wants(CapabilityCategory.All)
+                Extension = !IsRadar && Wants(CapabilityCategory.All)
                     ? new CapabilitiesExtension
                     {
                         Recording = new RecordingCapabilities { XAddr = context.XAddr("recording_service"), MediaProfileSource = true },
@@ -199,7 +132,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
                         DeviceIO = new DeviceIOCapabilities
                         {
                             XAddr = context.XAddr(DeviceIoHandlers.ServicePath),
-                            RelayOutputs = Camera.RelayOutputs.Count,
+                            RelayOutputs = context.Camera.RelayOutputs.Count,
                         },
                     }
                     : null,
@@ -209,26 +142,29 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
 
     public GetScopesResponse GetScopes(GetScopesRequest request) => new()
     {
-        Scopes = CameraIdentity.Scopes(Camera).Select(s => new Scope { ScopeDef = ScopeDefinition.Fixed, ScopeItem = s }).ToArray(),
+        Scopes = (IsRadar ? DeviceIdentity.Scopes(context.Radar) : DeviceIdentity.Scopes(context.Camera))
+            .Select(s => new Scope { ScopeDef = ScopeDefinition.Fixed, ScopeItem = s }).ToArray(),
     };
 
     public GetEndpointReferenceResponse GetEndpointReference(GetEndpointReferenceRequest request) => new()
     {
-        GUID = CameraIdentity.EndpointReference(Camera.Id),
+        GUID = DeviceIdentity.EndpointReference(context.Device.Id),
     };
 
     [PreAuth]
     public GetHostnameResponse GetHostname(GetHostnameRequest request) =>
-        new() { HostnameInformation = new HostnameInformation { FromDHCP = false, Name = CameraIdentity.Hostname(Camera) } };
+        new() { HostnameInformation = new HostnameInformation { FromDHCP = false, Name = DeviceIdentity.Hostname(context.Device) } };
 
     public SetHostnameResponse SetHostname(SetHostnameRequest request) =>
-        request.Name == CameraIdentity.Hostname(Camera)
+        request.Name == DeviceIdentity.Hostname(context.Device)
             ? new SetHostnameResponse()
-            : throw OnvifFault.ConfigModify("The hostname of a simulated camera is fixed.");
+            : throw OnvifFault.ConfigModify(IsRadar
+                ? "The hostname of a simulated radar is fixed."
+                : "The hostname of a simulated camera is fixed.");
 
     public GetUsersResponse GetUsers(GetUsersRequest request) => new()
     {
-        User = Camera.Users.Select(u => new User { Username = u.Username, UserLevel = UserLevel.Administrator }).ToArray(),
+        User = context.Device.Users.Select(u => new User { Username = u.Username, UserLevel = UserLevel.Administrator }).ToArray(),
     };
 
     public GetNetworkInterfacesResponse GetNetworkInterfaces(GetNetworkInterfacesRequest request)
@@ -243,7 +179,7 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
                 {
                     token = "eth0",
                     Enabled = true,
-                    Info = new NetworkInterfaceInfo { Name = "eth0", HwAddress = CameraIdentity.HardwareAddress(Camera), MTU = 1500, MTUSpecified = true },
+                    Info = new NetworkInterfaceInfo { Name = "eth0", HwAddress = DeviceIdentity.HardwareAddress(context.Device), MTU = 1500, MTUSpecified = true },
                     IPv4 = new IPv4NetworkInterface
                     {
                         Enabled = ipv4,
@@ -277,54 +213,12 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
     public GetStorageConfigurationsResponse GetStorageConfigurations(GetStorageConfigurationsRequest request) =>
         new() { StorageConfigurations = [] };
 
-    // The camera's relay outputs as configuration: ONVIF has no getter for a relay's live state, which
-    // travels as a Device/Trigger/Relay property event instead. IdleState here is the contact's rest
-    // state — the polarity — not a live one, and the simulator adds both live states as extensions.
-    // The DeviceIO service answers this too with the same message (the ONVIF WSDL defines it in the
-    // Device namespace), so it lives here once.
-    public GetRelayOutputsResponse GetRelayOutputs(GetRelayOutputsRequest request) => new()
-    {
-        RelayOutputs = context.CurrentCamera.RelayOutputs.Select(DeviceIoContract.RelayOutputOf).ToArray(),
-    };
-
-    // Sets the logical state — energised or not — never the contact: the contact follows from it and
-    // the relay's idle state. Switching goes through the same controller as the editor's switch, so a
-    // monostable relay de-energises on its delay however it was switched.
-    public SetRelayOutputStateResponse SetRelayOutputState(SetRelayOutputStateRequest request)
-    {
-        if (!context.DeviceIo.SetRelay(Camera.Id, request.RelayOutputToken, request.LogicalState == RelayLogicalState.active))
-            throw OnvifFault.RelayToken(request.RelayOutputToken);
-        return new SetRelayOutputStateResponse();
-    }
-
-    public SetRelayOutputSettingsResponse SetRelayOutputSettings(SetRelayOutputSettingsRequest request)
-    {
-        var settings = request.Properties ?? throw OnvifFault.InvalidArgValue("SetRelayOutputSettings needs relay output settings.");
-        var mode = DeviceIoContract.ModeOf(settings.Mode);
-        // DelayTime is only meaningful for a monostable relay; the spec says a bistable one shall
-        // ignore it, so a malformed duration there is not a fault either.
-        float? delay = null;
-        if (mode == RelayModeModel.Monostable)
-        {
-            delay = DeviceIoContract.DelaySecondsOf(settings.DelayTime);
-            if (delay is < 0.05f or > 3600)
-                throw OnvifFault.ModeError("A monostable delay must be within 0.05..3600 s.");
-        }
-        context.Store.Update(world =>
-        {
-            var relay = DeviceIo.FindRelay(world, Camera.Id, request.RelayOutputToken)
-                ?? throw OnvifFault.RelayToken(request.RelayOutputToken);
-            relay.Mode = mode;
-            if (delay is { } seconds) relay.DelaySeconds = seconds;
-            relay.IdleState = DeviceIoContract.IdleStateOf(settings.IdleState);
-        });
-        return new SetRelayOutputSettingsResponse();
-    }
-
     private DeviceCapabilities DeviceCapabilities() => new()
     {
         XAddr = context.XAddr("device_service"),
-        Network = new NetworkCapabilities1 { IPFilter = false, IPFilterSpecified = true, ZeroConfiguration = false, ZeroConfigurationSpecified = true },
+        Network = IsRadar
+            ? null
+            : new NetworkCapabilities1 { IPFilter = false, IPFilterSpecified = true, ZeroConfiguration = false, ZeroConfigurationSpecified = true },
         SystemMember = new SystemCapabilities1
         {
             DiscoveryBye = true,
@@ -334,8 +228,8 @@ public sealed class DeviceHandlers(OnvifRequestContext context)
         // Its relay outputs and digital inputs, for a client that asks before listing them.
         IO = new IOCapabilities
         {
-            InputConnectors = Camera.DigitalInputs.Count, InputConnectorsSpecified = true,
-            RelayOutputs = Camera.RelayOutputs.Count, RelayOutputsSpecified = true,
+            InputConnectors = IsRadar ? 0 : context.Camera.DigitalInputs.Count, InputConnectorsSpecified = true,
+            RelayOutputs = IsRadar ? 0 : context.Camera.RelayOutputs.Count, RelayOutputsSpecified = true,
         },
     };
 

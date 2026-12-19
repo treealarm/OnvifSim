@@ -20,7 +20,7 @@ public sealed class EventHandlers(OnvifRequestContext context)
 
     public GetServiceCapabilitiesResponse GetServiceCapabilities(GetServiceCapabilitiesRequest request) => new()
     {
-        Capabilities = new Capabilities5
+        Capabilities = new Capabilities6
         {
             WSSubscriptionPolicySupport = false, WSSubscriptionPolicySupportSpecified = true,
             WSPausableSubscriptionManagerInterfaceSupport = false, WSPausableSubscriptionManagerInterfaceSupportSpecified = true,

@@ -50,7 +50,7 @@ builder.Services.AddSingleton(store);
 builder.Services.AddSingleton(sp =>
 {
     var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
-    http.DefaultRequestHeaders.UserAgent.ParseAdd($"OnvifSim/{CameraIdentity.FirmwareVersion} (+https://treealarm.dev)");
+    http.DefaultRequestHeaders.UserAgent.ParseAdd($"OnvifSim/{DeviceIdentity.FirmwareVersion} (+https://treealarm.dev)");
     return new TerrainMaps(options.DataDirectory, options.MapTiles, http, sp.GetRequiredService<ILogger<TerrainMaps>>());
 });
 builder.Services.AddSingleton(sp =>
@@ -58,7 +58,7 @@ builder.Services.AddSingleton(sp =>
     // The query's own deadline is what bounds a click (OsmService); this one only has to outlast it,
     // and a public Overpass at a busy hour answers in tens of seconds, not in one.
     var http = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
-    http.DefaultRequestHeaders.UserAgent.ParseAdd($"OnvifSim/{CameraIdentity.FirmwareVersion} (+https://treealarm.dev)");
+    http.DefaultRequestHeaders.UserAgent.ParseAdd($"OnvifSim/{DeviceIdentity.FirmwareVersion} (+https://treealarm.dev)");
     return new OsmService(options.OsmEndpoint, options.DataDirectory, http, sp.GetRequiredService<ILogger<OsmService>>());
 });
 builder.Services.AddSingleton<SceneState>();
@@ -79,16 +79,17 @@ builder.Services.AddSingleton<CameraStreams>();
 builder.Services.AddSingleton<IRtspMediaSource>(sp => sp.GetRequiredService<CameraStreams>());
 builder.Services.AddSingleton(new RtspServerOptions
 {
-    Port = options.RtspPort, RtpPort = options.RtpPort, ServerName = "OnvifSim/" + CameraIdentity.FirmwareVersion,
+    Port = options.RtspPort, RtpPort = options.RtpPort, ServerName = "OnvifSim/" + DeviceIdentity.FirmwareVersion,
 });
 builder.Services.AddSingleton<RtspServer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RtspServer>());
 builder.Services.AddSingleton<RtspHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RtspHost>());
 builder.Services.AddSingleton(sp => new OnvifDispatcher(
-    [typeof(DeviceHandlers), typeof(DeviceIoHandlers), typeof(MediaHandlers), typeof(Media2Handlers), typeof(PtzHandlers),
-     typeof(ImagingHandlers), typeof(EventHandlers), typeof(PullPointHandlers), typeof(SubscriptionManagerHandlers),
-     typeof(RecordingHandlers), typeof(SearchHandlers), typeof(ReplayHandlers)],
+    [typeof(DeviceHandlers), typeof(CameraDeviceHandlers), typeof(DeviceIoHandlers), typeof(MediaHandlers),
+     typeof(Media2Handlers), typeof(RadarMedia2Handlers), typeof(RadarVideoSourcesHandler), typeof(AnalyticsHandlers),
+     typeof(PtzHandlers), typeof(ImagingHandlers), typeof(EventHandlers), typeof(PullPointHandlers),
+     typeof(SubscriptionManagerHandlers), typeof(RecordingHandlers), typeof(SearchHandlers), typeof(ReplayHandlers)],
     sp.GetRequiredService<HttpAuthenticator>(), sp.GetRequiredService<ILogger<OnvifDispatcher>>()));
 builder.Services.AddSingleton<OnvifHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OnvifHost>());

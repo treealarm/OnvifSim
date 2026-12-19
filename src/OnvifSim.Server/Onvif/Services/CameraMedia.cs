@@ -155,14 +155,17 @@ public static class CameraMedia
     }
 
     // PTZ status and position come together, on a PTZ camera only.
-    public static MetadataConfigurationOptions MetadataConfigurationOptions(OnvifRequestContext context) => new()
+    public static MetadataConfigurationOptions MetadataConfigurationOptions(OnvifRequestContext context) =>
+        MetadataConfigurationOptions(context.HasPtz);
+
+    public static MetadataConfigurationOptions MetadataConfigurationOptions(bool hasPtz) => new()
     {
         PTZStatusFilterOptions = new PTZStatusFilterOptions
         {
-            PanTiltStatusSupported = context.HasPtz,
-            ZoomStatusSupported = context.HasPtz,
-            PanTiltPositionSupported = context.HasPtz, PanTiltPositionSupportedSpecified = true,
-            ZoomPositionSupported = context.HasPtz, ZoomPositionSupportedSpecified = true,
+            PanTiltStatusSupported = hasPtz,
+            ZoomStatusSupported = hasPtz,
+            PanTiltPositionSupported = hasPtz, PanTiltPositionSupportedSpecified = true,
+            ZoomPositionSupported = hasPtz, ZoomPositionSupportedSpecified = true,
         },
     };
 

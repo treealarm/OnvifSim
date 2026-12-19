@@ -8,7 +8,7 @@ namespace OnvifSim.Onvif.Services;
 // The DeviceIO service (ver10): the camera's digital inputs and what can be configured on them, and the
 // options its relay outputs offer. The relay outputs themselves are described by the Device service's
 // messages — the ONVIF DeviceIO WSDL reuses them, so GetRelayOutputs and SetRelayOutputState arrive in
-// the Device namespace and are answered by DeviceHandlers; a second binding for them would collide.
+// the Device namespace and are answered by CameraDeviceHandlers; a second binding for them would collide.
 [OnvifService(typeof(DeviceIOPort), ServicePath, 21, 12)]
 public sealed class DeviceIoHandlers(OnvifRequestContext context)
 {
