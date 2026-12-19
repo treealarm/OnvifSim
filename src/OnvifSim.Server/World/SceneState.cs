@@ -30,5 +30,8 @@ public sealed class SceneState
     public CameraModel? FindCamera(string id) =>
         _current.World.Cameras.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
 
+    public RadarModel? FindRadar(string id) =>
+        _current.World.Radars.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
+
     private Snapshot Build(WorldModel world) => new(world, RenderScene.Build(world, _maps?.Get(world)));
 }

@@ -18,6 +18,8 @@ public sealed class WorldModel
     public List<WalkerModel> Walkers { get; set; } = [];
     public List<VehicleModel> Vehicles { get; set; } = [];
     public List<CameraModel> Cameras { get; set; } = [];
+    // Virtual ONVIF radars: analytics devices of their own, not cameras and not placed in the world.
+    public List<RadarModel> Radars { get; set; } = [];
     // Lamps a relay drives: actuators standing in the world, not parts of a camera.
     public List<LampModel> Lamps { get; set; } = [];
     // Wires between a camera's relay output and a digital input of any camera or a lamp of the world.
@@ -281,6 +283,25 @@ public sealed class CameraModel
     // How far back the camera's own recording (its "SD card", see RecordingLog) reaches: a card is
     // finite and records round, overwriting the oldest footage. One hour by default; 720 hours is 30 days.
     public int RecordingRetentionHours { get; set; } = 1;
+}
+
+// A virtual radar: a separate ONVIF device that publishes ground truth for the whole world. It has
+// no place of its own in the world and no video settings: the view it publishes is fixed.
+public sealed class RadarModel
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "Virtual radar";
+    // Port of the radar's ONVIF service; 0 means automatic: after every camera, in radar order
+    // (--onvif-base-port moves the start).
+    public int OnvifPort { get; set; }
+    // The address the radar's ONVIF listener and its RTSP streams listen on. Null or empty is every
+    // interface.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BindAddress { get; set; }
+    // The radar's RTSP port; 0 uses the simulator's global --rtsp-port.
+    public int RtspPort { get; set; }
+    // Accounts the radar accepts on RTSP (and on ONVIF). No users: the radar asks for no credentials.
+    public List<UserModel> Users { get; set; } = [];
 }
 
 public sealed class UserModel

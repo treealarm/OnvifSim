@@ -248,6 +248,15 @@ public static class EditorApi
                     world.Wires.RemoveAll(w => SameId(w.RelayCameraId, id) || SameId(w.InputCameraId, id));
                 })
                 : Results.NotFound());
+
+        app.MapPut("/api/radars/{id}", (string id, RadarModel radar, WorldStore store, SimOptions options) =>
+        {
+            radar.Id = id;
+            return Change(store, options, world => Upsert(world.Radars, radar, r => SameId(r.Id, id)));
+        });
+
+        app.MapDelete("/api/radars/{id}", (string id, WorldStore store, SimOptions options) =>
+            Remove(store, options, world => world.Radars, r => SameId(r.Id, id)));
     }
 
     // A camera's relay outputs, digital inputs and the wires running from its relays.
@@ -621,6 +630,8 @@ public static class EditorApi
                 rtspPorts = world.Cameras.ToDictionary(c => c.Id, c => rtspEndpoints.PortOf(c.Id)),
                 h264 = feeds.H264Available,
                 onvifPorts = world.Cameras.ToDictionary(c => c.Id, c => onvif.PortOf(c.Id)),
+                radarPorts = world.Radars.ToDictionary(r => r.Id, r => onvif.PortOf(r.Id)),
+                radarRtspPorts = world.Radars.ToDictionary(r => r.Id, r => rtspEndpoints.PortOf(r.Id)),
             }, CompactJson);
             if (status != sentStatus)
             {
