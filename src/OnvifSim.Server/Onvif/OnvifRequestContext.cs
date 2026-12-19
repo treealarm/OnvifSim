@@ -14,7 +14,7 @@ namespace OnvifSim.Onvif;
 public sealed class OnvifRequestContext(
     OnvifDevice device, CameraModel? camera, RadarModel? radar,
     WorldStore store, PtzSimulator ptz, PullPoints pullPoints, RecordingLog recordings, DeviceIoController deviceIo,
-    AnalyticsManager analytics, OnvifDispatcher dispatcher, HttpRequest request, int rtspPort, bool hasH264)
+    AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher, HttpRequest request, int rtspPort, bool hasH264)
 {
     public OnvifDevice Device => device;
 
@@ -40,6 +40,8 @@ public sealed class OnvifRequestContext(
     // The one place a relay's state changes, shared with the editor.
     public DeviceIoController DeviceIo => deviceIo;
     public AnalyticsManager Analytics => analytics;
+    // The radar sessions, for SetSynchronizationPoint.
+    public RadarSessionManager RadarSessions => radarSessions;
     // The path the request was posted to: a pull point's address names the subscription.
     public string Path => request.Path.Value ?? "";
     // Ends when the client gives up on the request, for an operation that waits.

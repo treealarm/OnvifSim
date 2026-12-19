@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using OnvifSim.Analytics;
 using OnvifSim.Onvif;
+using OnvifSim.Onvif.Services;
 using OnvifSim.Recording;
 using OnvifSim.Rtsp;
 using OnvifSim.Rtsp.Rtp;
@@ -10,14 +11,15 @@ using OnvifSim.World;
 
 namespace OnvifSim.Streaming;
 
-// The cameras as the RTSP server streams them. Each stream's own path is its address (by default
-// {cameraId} for the JPEG stream, {cameraId}/h264 for the H.264 one); {stream}/track1 is its video and
-// {stream}/track2 the camera's ONVIF metadata (analytics boxes, PTZ status). {cameraId}/replay is the
-// camera's own recording (ReplayStreams). A stream is served only on its camera's RTSP listener. Only
-// the camera's users may play them, and nobody while the camera's network is down.
+// The cameras and radars as the RTSP server streams them. Each stream's own path is its address (by
+// default {cameraId} for the JPEG stream, {cameraId}/h264 for the H.264 one); {stream}/track1 is its
+// video and {stream}/track2 the ONVIF metadata (analytics boxes, PTZ status for a camera; the synthetic
+// view and ground truth for a radar, whose path is {radarId}). {cameraId}/replay is the camera's own
+// recording (ReplayStreams). A stream is served only on its device's RTSP listener. Only the device's
+// users may play them, and nobody while a camera's network is down.
 public sealed class CameraStreams(
-    SceneState scene, FeedManager feeds, AnalyticsManager analytics, ReplayStreams replay, CameraNetwork network,
-    HttpAuthenticator authenticator, RtspEndpoints endpoints)
+    SceneState scene, FeedManager feeds, AnalyticsManager analytics, RadarSessionManager radarSessions, ReplayStreams replay,
+    CameraNetwork network, HttpAuthenticator authenticator, RtspEndpoints endpoints)
     : IRtspMediaSource
 {
     private const string VideoTrackName = "track1";
@@ -29,12 +31,21 @@ public sealed class CameraStreams(
     // (and so many NVRs) waits for a packet on every track before showing anything.
     private static readonly TimeSpan MetadataHeartbeat = TimeSpan.FromSeconds(1);
 
+    private sealed record Resolved(CameraModel? Camera, RadarModel? Radar, StreamModel? Stream, bool IsReplay)
+    {
+        public IReadOnlyList<UserModel> Users => Camera?.Users ?? Radar!.Users;
+        public string Id => Camera?.Id ?? Radar!.Id;
+    }
+
     public RtspMedia? Find(IReadOnlyList<string> path, int localPort)
     {
-        if (Resolve(path, localPort) is not { } resolved || !network.IsOnline(resolved.Camera.Id)) return null;
-        var (camera, stream, isReplay) = resolved;
-        if (isReplay) return new RtspMedia(DisplayName(camera), [replay.VideoTrack(camera)]);
-        if (stream == null) return null;
+        if (Resolve(path, localPort) is not { } resolved) return null;
+        if (resolved.Radar is { } radar)
+            return new RtspMedia(DisplayName(radar), [RadarVideoTrack(radar.Id), RadarMetadataTrack(radar.Id)]);
+        var camera = resolved.Camera!;
+        if (!network.IsOnline(camera.Id)) return null;
+        if (resolved.IsReplay) return new RtspMedia(DisplayName(camera), [replay.VideoTrack(camera)]);
+        if (resolved.Stream is not { } stream) return null;
         if (stream.Codec == StreamCodec.H264 && !feeds.H264Available) return null;
         return new RtspMedia(DisplayName(camera), [VideoTrack(camera, stream), MetadataTrack(camera.Id)]);
     }
@@ -42,39 +53,51 @@ public sealed class CameraStreams(
     public bool IsAuthorized(RtspRequest request, IReadOnlyList<string> path, int localPort)
     {
         var resolved = Resolve(path, localPort);
-        return resolved is { } r
-               && authenticator.IsAuthorized(request.Method, request.Header("Authorization"), r.Camera.Users);
+        return resolved is not null
+               && authenticator.IsAuthorized(request.Method, request.Header("Authorization"), resolved.Users);
     }
 
     public IEnumerable<string> Challenges() => authenticator.Challenges();
 
-    // Which camera owns a stream or replay URL on a listener, for a session that must be cut off.
-    public string? CameraIdOf(int localPort, IReadOnlyList<string> path) => Resolve(path, localPort)?.Camera.Id;
+    // Which device owns a stream or replay URL on a listener, for a session that must be cut off.
+    public string? DeviceIdOf(int localPort, IReadOnlyList<string> path) => Resolve(path, localPort)?.Id;
+
+    // The radar that owns a stream URL on a listener, or null for a camera stream.
+    public string? RadarIdOf(int localPort, IReadOnlyList<string> path) => Resolve(path, localPort)?.Radar?.Id;
 
     // Whether the URL still names a stream, for closing sessions of a stream that was deleted.
     public bool Exists(WorldModel world, int localPort, IReadOnlyList<string> path) => Resolve(world, path, localPort) != null;
 
-    // The camera and stream a URL names on a listener, or null. The replay path is the camera's id
-    // followed by replay; stream paths are the ones the camera's world entry gives.
-    private (CameraModel Camera, StreamModel? Stream, bool IsReplay)? Resolve(IReadOnlyList<string> path, int localPort) =>
+    // The camera or radar and stream a URL names on a listener, or null. The replay path is the
+    // camera's id followed by replay; stream paths are the ones the camera's world entry gives, and a
+    // radar has its one fixed path.
+    private Resolved? Resolve(IReadOnlyList<string> path, int localPort) =>
         Resolve(scene.Current.World, path, localPort);
 
-    private (CameraModel Camera, StreamModel? Stream, bool IsReplay)? Resolve(WorldModel world, IReadOnlyList<string> path, int localPort)
+    private Resolved? Resolve(WorldModel world, IReadOnlyList<string> path, int localPort)
     {
         string text = string.Join('/', path);
         foreach (var camera in world.Cameras)
         {
             if (endpoints.PortOf(camera.Id) != localPort) continue;
             if (string.Equals(text, CameraStreamsModel.ReplayPath(camera), StringComparison.OrdinalIgnoreCase))
-                return (camera, null, true);
+                return new Resolved(camera, null, null, true);
             var stream = CameraStreamsModel.Effective(camera)
                 .FirstOrDefault(candidate => string.Equals(candidate.Path, text, StringComparison.OrdinalIgnoreCase));
-            if (stream != null) return (camera, stream, false);
+            if (stream != null) return new Resolved(camera, null, stream, false);
+        }
+        foreach (var radar in world.Radars)
+        {
+            if (endpoints.PortOf(radar.Id) != localPort) continue;
+            if (string.Equals(text, DeviceEndpoints.RadarPath(radar), StringComparison.OrdinalIgnoreCase))
+                return new Resolved(null, radar, null, false);
         }
         return null;
     }
 
     private static string DisplayName(CameraModel camera) => camera.Name.Length > 0 ? camera.Name : camera.Id;
+
+    private static string DisplayName(RadarModel radar) => radar.Name.Length > 0 ? radar.Name : radar.Id;
 
     private RtspTrack VideoTrack(CameraModel camera, StreamModel stream)
     {
@@ -105,6 +128,19 @@ public sealed class CameraStreams(
     private RtspTrack MetadataTrack(string cameraId) =>
         new(MetadataTrackName, "application", MetadataPacketizer.PayloadType, MetadataPacketizer.EncodingName, (sender, cancellationToken) =>
             analytics.Get(cameraId) is { } camera ? SendMetadataAsync(camera, sender, cancellationToken) : Task.CompletedTask);
+
+    // A radar has one fixed synthetic JPEG stream and its ground-truth metadata track, from the same
+    // session and so the same ticks.
+    private RtspTrack RadarVideoTrack(string radarId) =>
+        new(VideoTrackName, "video", JpegPacketizer.PayloadType, "JPEG", (sender, cancellationToken) =>
+            SendRadarVideoAsync(radarId, sender, cancellationToken))
+        {
+            FrameRate = RadarMedia.Fps,
+        };
+
+    private RtspTrack RadarMetadataTrack(string radarId) =>
+        new(MetadataTrackName, "application", MetadataPacketizer.PayloadType, MetadataPacketizer.EncodingName, (sender, cancellationToken) =>
+            SendRadarMetadataAsync(radarId, sender, cancellationToken));
 
     private static async Task SendJpegAsync(CameraFeed feed, RtpSender sender, CancellationToken cancellationToken)
     {
@@ -161,4 +197,52 @@ public sealed class CameraStreams(
 
     private static bool HeadMoves(AnalyticsFrame frame) =>
         frame.Camera.Metadata.PtzStatus && frame.Ptz is { } head && (head.PanTiltMoving || head.ZoomMoving);
+
+    private async Task SendRadarVideoAsync(string radarId, RtpSender sender, CancellationToken cancellationToken)
+    {
+        if (radarSessions.Subscribe(radarId, RadarTrack.Video) is not { } subscription) return;
+        using (subscription)
+        {
+            var batch = new RtpPacketBatch();
+            await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
+            {
+                if (frame.Jpeg is not { } jpeg) continue;
+                batch.Clear();
+                JpegPacketizer.Packetize(sender.Stream, jpeg, frame.CaptureTimestamp, batch);
+                await sender.SendAsync(batch, cancellationToken);
+            }
+        }
+    }
+
+    // A radar's metadata track sends every tick while there are objects or deletions, the frame that
+    // removes the last object included, then only a heartbeat once a second; SetSynchronizationPoint
+    // sends the next document at once. Video and metadata of a tick share the capture timestamp, so
+    // both tracks are on the same timeline.
+    private async Task SendRadarMetadataAsync(string radarId, RtpSender sender, CancellationToken cancellationToken)
+    {
+        if (radarSessions.Subscribe(radarId, RadarTrack.Metadata) is not { } subscription) return;
+        using (subscription)
+        {
+            var batch = new RtpPacketBatch();
+            RadarFrame? previous = null;
+            var lastSent = DateTimeOffset.MinValue;
+            await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
+            {
+                if (frame.Metadata is not { } document) continue;
+                bool first = previous == null;
+                if (frame.SynchronizationPoint || first || IsWorthSendingRadar(frame, previous, lastSent))
+                {
+                    batch.Clear();
+                    MetadataPacketizer.Packetize(sender.Stream, document, frame.CaptureTimestamp, batch);
+                    await sender.SendAsync(batch, cancellationToken);
+                    lastSent = frame.UtcTime;
+                }
+                previous = frame;
+            }
+        }
+    }
+
+    private static bool IsWorthSendingRadar(RadarFrame frame, RadarFrame? previous, DateTimeOffset lastSent) =>
+        frame.ObjectCount > 0 || frame.DeleteCount > 0 || previous is { ObjectCount: > 0 }
+        || frame.UtcTime - lastSent >= MetadataHeartbeat;
 }

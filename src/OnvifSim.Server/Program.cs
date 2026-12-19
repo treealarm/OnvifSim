@@ -69,6 +69,7 @@ builder.Services.AddSingleton(sp => H264Support.Detect(options, sp.GetRequiredSe
 builder.Services.AddSingleton<FeedManager>();
 builder.Services.AddSingleton<AnalyticsManager>();
 builder.Services.AddSingleton<GroundTruthProvider>();
+builder.Services.AddSingleton<RadarSessionManager>();
 builder.Services.AddSingleton<PullPoints>();
 builder.Services.AddSingleton<RecordingLog>();
 builder.Services.AddSingleton<CameraNetwork>();
@@ -109,7 +110,7 @@ var network = app.Services.GetRequiredService<CameraNetwork>();
 network.WentOffline += cameraId =>
 {
     _ = rtspServer.CloseSessionsAsync((port, path) =>
-        string.Equals(cameraStreams.CameraIdOf(port, path), cameraId, StringComparison.OrdinalIgnoreCase));
+        string.Equals(cameraStreams.DeviceIdOf(port, path), cameraId, StringComparison.OrdinalIgnoreCase));
 };
 // A stream whose path or listener went away takes its sessions with it; RtspHost closes them once the
 // new listeners are known.

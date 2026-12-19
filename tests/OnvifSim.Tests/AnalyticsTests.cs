@@ -181,6 +181,8 @@ public class AnalyticsTests
         Assert.Equal("2026-10-13T12:00:00.250Z", (string?)xmlFrame.Attribute("UtcTime"));
         var obj = Assert.Single(xmlFrame.Elements(Tt + "Object"));
         Assert.Equal("7", (string?)obj.Attribute("ObjectId"));
+        // The world id travels beside the camera tracker's integer ObjectId.
+        Assert.Equal("w", (string?)obj.Attribute("UUID"));
         var shape = obj.Element(Tt + "Appearance")!.Element(Tt + "Shape")!;
         var bounds = shape.Element(Tt + "BoundingBox")!;
         Assert.Equal(["-0.5", "0.25", "-0.25", "-0.75"], new[] { "left", "top", "right", "bottom" }.Select(a => (string)bounds.Attribute(a)!));
