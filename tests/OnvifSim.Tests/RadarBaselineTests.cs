@@ -32,8 +32,8 @@ public class RadarBaselineTests
         Assert.Equal("VideoSourceConfig_1", RadarMedia.VideoSourceConfigurationToken);
         Assert.Equal("VideoSource_1", RadarMedia.VideoSourceToken);
         Assert.Equal("Radar View", RadarMedia.EffectiveProfileName(radar));
-        Assert.Equal("radar1", DeviceEndpoints.RadarPath(radar));
-        Assert.Equal((1280, 720, 10, 70), (RadarMedia.Width, RadarMedia.Height, RadarMedia.Fps, RadarMedia.Quality));
+        Assert.Equal("radar1", Assert.Single(RadarStreamsModel.Effective(radar)).Path);
+        Assert.Equal((1280, 720, 10, 70), (RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight, RadarStreamsModel.DefaultFps, RadarStreamsModel.DefaultQuality));
         Assert.Equal(["VideoSource", "VideoEncoder", "Analytics", "Metadata"], RadarMedia.EffectiveConfigurations(radar));
         Assert.True(RadarMedia.SendsVideo(radar));
         Assert.True(RadarMedia.SendsAnalytics(radar));

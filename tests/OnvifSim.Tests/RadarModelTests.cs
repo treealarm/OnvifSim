@@ -137,9 +137,9 @@ public class RadarModelTests
         world.Radars.Add(shared);
         var camera = world.Cameras.First();
         Assert.Equal(CameraStreamsModel.EffectiveRtspPort(camera, DefaultRtspPort), CameraStreamsModel.EffectiveRtspPort(shared, DefaultRtspPort));
-        Assert.NotEqual(CameraStreamsModel.Effective(camera).First().Path, DeviceEndpoints.RadarPath(shared));
+        Assert.NotEqual(CameraStreamsModel.Effective(camera).First().Path, RadarStreamsModel.Effective(shared).Single().Path);
     }
 
     private static string RadarUri(RadarModel radar) =>
-        $"rtsp://host:{CameraStreamsModel.EffectiveRtspPort(radar, DefaultRtspPort)}/{DeviceEndpoints.RadarPath(radar)}";
+        $"rtsp://host:{CameraStreamsModel.EffectiveRtspPort(radar, DefaultRtspPort)}/{RadarStreamsModel.Effective(radar).Single().Path}";
 }

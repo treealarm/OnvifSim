@@ -320,10 +320,10 @@ public sealed class CameraModel
 
 public enum RadarDiscoveryMode { Discoverable, NonDiscoverable }
 
-// A virtual radar: a separate ONVIF device that publishes ground truth for the whole world. It has
-// no place of its own in the world and no video settings: the view it publishes is fixed. The
-// ONVIF Profile M settings clients may change are kept here, so they survive a restart like a
-// camera's ONVIF settings.
+// A virtual radar: a separate ONVIF device that publishes ground truth for the whole world. It has no
+// place of its own in the world; its video streams are its ONVIF profiles (the legacy default is a
+// single top-down JPEG stream), and the ONVIF Profile M settings clients may change are kept here so
+// they survive a restart like a camera's ONVIF settings.
 public sealed class RadarModel
 {
     public string Id { get; set; } = "";

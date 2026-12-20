@@ -8,7 +8,7 @@ namespace OnvifSim.Analytics;
 // (null for a fixed camera). Camera is the camera's configuration the look was taken with.
 public sealed record AnalyticsFrame(DateTimeOffset UtcTime, CameraModel Camera, IReadOnlyList<TrackedObject> Objects, PtzState? Ptz);
 
-// Runs one camera's analytics only while somebody wants it, like CameraFeed renders only while somebody
+// Runs one camera's analytics only while somebody wants it, like a video stream pipeline runs only while somebody
 // watches: the first subscriber starts a look every Interval, the last one leaving stops it. Everyone
 // shares the looks, so the metadata stream, the events and the editor agree on the object ids.
 public sealed class CameraAnalytics(string cameraId, SceneState scene, PtzSimulator ptz, TimeProvider time, ILogger logger)

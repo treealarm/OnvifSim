@@ -75,7 +75,7 @@ public class RadarOnlyStreamsTests(SimFactory factory) : IClassFixture<SimFactor
         var metadataPackets = await frames.ReadFrameAsync(2);
 
         var image = RadarTestSupport.DecodeJpeg(videoPackets);
-        Assert.Equal((OnvifSim.Onvif.Services.RadarMedia.Width, OnvifSim.Onvif.Services.RadarMedia.Height), (image.Width, image.Height));
+        Assert.Equal((OnvifSim.World.RadarStreamsModel.DefaultWidth, OnvifSim.World.RadarStreamsModel.DefaultHeight), (image.Width, image.Height));
         Assert.True(image.Data.Distinct().Count() > 4, "the synthetic frame is not a flat colour");
 
         var document = RadarTestSupport.ParseMetadata(metadataPackets);
@@ -87,7 +87,7 @@ public class RadarOnlyStreamsTests(SimFactory factory) : IClassFixture<SimFactor
         using var http = new HttpClient();
         var snapshot = await http.GetByteArrayAsync($"http://127.0.0.1:{Onvif.PortOf(RadarId)}/onvif/snapshot.jpg");
         var snapshotImage = ImageResult.FromMemory(snapshot, ColorComponents.RedGreenBlue);
-        Assert.Equal((OnvifSim.Onvif.Services.RadarMedia.Width, OnvifSim.Onvif.Services.RadarMedia.Height),
+        Assert.Equal((OnvifSim.World.RadarStreamsModel.DefaultWidth, OnvifSim.World.RadarStreamsModel.DefaultHeight),
             (snapshotImage.Width, snapshotImage.Height));
     }
 

@@ -141,7 +141,7 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
             Assert.Equal(107, metadataPackets[0][1] & 0x7f);
 
             var image = RadarTestSupport.DecodeJpeg(videoPackets);
-            Assert.Equal((RadarMedia.Width, RadarMedia.Height), (image.Width, image.Height));
+            Assert.Equal((RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight), (image.Width, image.Height));
 
             var xml = RadarTestSupport.PacketXml(metadataPackets);
             RadarTestSupport.ValidateAgainstSchema(xml);
@@ -200,7 +200,7 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
             var metadataPackets = await ReadUdpFrameAsync(metadataRtp, timeout.Token);
 
             var image = RadarTestSupport.DecodeJpeg(videoPackets);
-            Assert.Equal((RadarMedia.Width, RadarMedia.Height), (image.Width, image.Height));
+            Assert.Equal((RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight), (image.Width, image.Height));
             var document = RadarTestSupport.ParseMetadata(metadataPackets);
             RadarTestSupport.ValidateAgainstSchema(RadarTestSupport.PacketXml(metadataPackets));
             var objects = RadarTestSupport.FrameOf(document).Elements(RadarTestSupport.Tt + "Object").ToList();
@@ -259,7 +259,7 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
             using var http = new HttpClient();
             var jpeg = await http.GetByteArrayAsync(snapshotUri);
             var image = ImageResult.FromMemory(jpeg, ColorComponents.RedGreenBlue);
-            Assert.Equal((RadarMedia.Width, RadarMedia.Height), (image.Width, image.Height));
+            Assert.Equal((RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight), (image.Width, image.Height));
 
             // The world's people and car are drawn as cyan circles and orange rectangles, not an empty frame.
             int personPixels = 0, vehiclePixels = 0;
@@ -307,7 +307,7 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
             var idsB = ObjectIds(RadarTestSupport.ParseMetadata(metadataB));
             Assert.Equal(idsA, idsB);
             var image = RadarTestSupport.DecodeJpeg(videoPackets);
-            Assert.Equal((RadarMedia.Width, RadarMedia.Height), (image.Width, image.Height));
+            Assert.Equal((RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight), (image.Width, image.Height));
             RadarTestSupport.ValidateAgainstSchema(RadarTestSupport.PacketXml(metadataA));
             RadarTestSupport.ValidateAgainstSchema(RadarTestSupport.PacketXml(metadataB));
         }

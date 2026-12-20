@@ -266,8 +266,8 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         var radarEncoder = RadarOnvifTest.ByLocalName(radarProfile, "VideoEncoder");
         Assert.Equal(RadarOnvifTest.VideoEncoderToken, radarEncoder.Attribute("token")?.Value);
         Assert.Equal(RadarOnvifTest.Jpeg, radarEncoder.Elements().First(e => e.Name.LocalName == "Encoding").Value);
-        Assert.Equal($"{RadarMedia.Width}", RadarOnvifTest.ByLocalName(radarEncoder, "Resolution").Elements().First(e => e.Name.LocalName == "Width").Value);
-        Assert.Equal($"{RadarMedia.Height}", RadarOnvifTest.ByLocalName(radarEncoder, "Resolution").Elements().First(e => e.Name.LocalName == "Height").Value);
+        Assert.Equal($"{RadarStreamsModel.DefaultWidth}", RadarOnvifTest.ByLocalName(radarEncoder, "Resolution").Elements().First(e => e.Name.LocalName == "Width").Value);
+        Assert.Equal($"{RadarStreamsModel.DefaultHeight}", RadarOnvifTest.ByLocalName(radarEncoder, "Resolution").Elements().First(e => e.Name.LocalName == "Height").Value);
         Assert.Equal("10", RadarOnvifTest.ByLocalName(radarEncoder, "RateControl").Elements().First(e => e.Name.LocalName == "FrameRateLimit").Value);
         var metadata = RadarOnvifTest.ByLocalName(radarProfile, "Metadata");
         Assert.Equal(RadarOnvifTest.MetadataConfigurationToken, metadata.Attribute("token")?.Value);
@@ -289,7 +289,7 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         Assert.Equal(RadarOnvifTest.VideoSourceConfigurationToken, source.Attribute("token")?.Value);
         Assert.Equal(RadarOnvifTest.VideoSourceToken, source.Elements().First(e => e.Name.LocalName == "SourceToken").Value);
         var bounds = RadarOnvifTest.ByLocalName(source, "Bounds");
-        Assert.Equal((RadarOnvifTest.Zero, RadarOnvifTest.Zero, $"{RadarMedia.Width}", $"{RadarMedia.Height}"),
+        Assert.Equal((RadarOnvifTest.Zero, RadarOnvifTest.Zero, $"{RadarStreamsModel.DefaultWidth}", $"{RadarStreamsModel.DefaultHeight}"),
             (bounds.Attribute("x")?.Value, bounds.Attribute("y")?.Value, bounds.Attribute("width")?.Value, bounds.Attribute("height")?.Value));
         var analytics = RadarOnvifTest.ByLocalName(profile, "Analytics");
         Assert.Equal(RadarOnvifTest.AnalyticsConfigurationToken, analytics.Attribute("token")?.Value);
@@ -309,7 +309,7 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
             $"<GetVideoEncoderConfigurationOptions xmlns=\"{ns}\"/>");
         var encoderOptions = RadarOnvifTest.ByLocalName(RadarOnvifTest.ResponseBody(options), "Options");
         Assert.Equal(RadarOnvifTest.Jpeg, encoderOptions.Elements().First(e => e.Name.LocalName == "Encoding").Value);
-        Assert.Equal($"{RadarMedia.Width}", RadarOnvifTest.ByLocalName(encoderOptions, "ResolutionsAvailable").Elements().First(e => e.Name.LocalName == "Width").Value);
+        Assert.Equal($"{RadarStreamsModel.DefaultWidth}", RadarOnvifTest.ByLocalName(encoderOptions, "ResolutionsAvailable").Elements().First(e => e.Name.LocalName == "Width").Value);
 
         var metadata = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
             $"<GetMetadataConfigurations xmlns=\"{ns}\"/>");
@@ -337,7 +337,7 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         var videoSource = RadarOnvifTest.ByLocalName(RadarOnvifTest.ResponseBody(sourcesResponse), "VideoSources");
         Assert.Equal(RadarOnvifTest.VideoSourceToken, videoSource.Attribute("token")?.Value);
         var resolution = RadarOnvifTest.ByLocalName(videoSource, "Resolution");
-        Assert.Equal(($"{RadarMedia.Width}", $"{RadarMedia.Height}"), (resolution.Elements().First(e => e.Name.LocalName == "Width").Value,
+        Assert.Equal(($"{RadarStreamsModel.DefaultWidth}", $"{RadarStreamsModel.DefaultHeight}"), (resolution.Elements().First(e => e.Name.LocalName == "Width").Value,
             resolution.Elements().First(e => e.Name.LocalName == "Height").Value));
 
         var accepted = await RadarOnvifTest.PostXmlAsync(factory, RadarOnvifTest.RadarId,
@@ -414,7 +414,7 @@ public class RadarOnvifTests(SimFactory factory) : IClassFixture<SimFactory>, IA
         using var client = new HttpClient();
         var jpeg = await client.GetByteArrayAsync(uriText);
         var decoded = StbImageSharp.ImageResult.FromMemory(jpeg, ColorComponents.RedGreenBlue);
-        Assert.Equal((RadarMedia.Width, RadarMedia.Height), (decoded.Width, decoded.Height));
+        Assert.Equal((RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight), (decoded.Width, decoded.Height));
     }
 
     [Fact]
@@ -557,7 +557,7 @@ public class RadarOnlyOnvifTests(SimFactory factory) : IClassFixture<SimFactory>
         var snapshot = await client.GetByteArrayAsync(
             $"http://127.0.0.1:{RadarOnvifTest.PortOf(factory)}/onvif/snapshot.jpg");
         var decoded = StbImageSharp.ImageResult.FromMemory(snapshot, ColorComponents.RedGreenBlue);
-        Assert.Equal((RadarMedia.Width, RadarMedia.Height), (decoded.Width, decoded.Height));
+        Assert.Equal((RadarStreamsModel.DefaultWidth, RadarStreamsModel.DefaultHeight), (decoded.Width, decoded.Height));
     }
 }
 

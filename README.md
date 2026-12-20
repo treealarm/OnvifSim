@@ -61,33 +61,46 @@ editor, and put away the ones you no longer use without losing them.
 
 **A virtual radar for ground truth**
 - A radar is an ONVIF analytics device of its own, not a camera. It reports every person walking,
-  every moving car and every aircraft — fixed-wing or quadcopter — in the world, whatever `detectable`
-  says, behind a house or outside every camera's view, with the world's id in `UUID` (e.g.
-  `walker-1`), an integer `ObjectId` that is not reused while the session lives, and
-  `tt:ObjectTree/tt:Delete` when an object leaves the world or the picture.
-- Its fixed Media2 profile **Radar View** carries a synthetic 2D video and metadata in one RTSP
-  stream. `track1` is an orthogonal top-down view of the whole world (Motion JPEG, 1280×720, 10 fps,
-  north up, fixed scale, no zoom): a neutral background, a 50 m grid and the terrain border, people
-  as circles, cars and aircraft as oriented rectangles with a direction arrow, and small objects
-  boxed by a marker of at least 12 px whose centre stays exact. The picture is a visualization only —
-  the world model is the source of truth — and `BoundingBox` is the rectangle of the marker actually
-  drawn. `GetSnapshotUri` / `/onvif/snapshot.jpg` returns the same view as a JPEG.
-- Each object carries world metres (X east, Y up, Z south) in the `urn:onvifsim` extension
-  `tt:Appearance/tt:Extension/ons:GroundTruth` (`Position`, `Velocity`, `Dimensions`,
-  `Orientation` yaw/pitch/roll), WGS84 in `tt:GeoLocation`, and `tt:Behaviour/Speed` and
-  `tt:Behaviour/Direction` computed from the velocity vector. Aircraft are classed `Aircraft` (fixed
-  wing) and `Drone` (quadcopter), matching the camera analytics' classes; an aircraft's route Y is
-  absolute altitude, its `Velocity` is a full 3D vector, and `Direction` adds `pitch` from the
-  vertical speed (a quadcopter flying sideways differs between `Orientation/Yaw` and
-  `Direction/Yaw`).
+  every motorised or parked-then-moving car and every aircraft — fixed-wing or quadcopter — in the
+  world, whatever `detectable` says, behind a house or outside every camera's view. The world's id
+  is in `UUID` (e.g. `walker-1`); the integer `ObjectId` belongs to the world's target registry and
+  stays while the object exists in the world, regardless of subscribers, resolution, markers or a
+  radar reboot; it is never reused within the world period, and `tt:ObjectTree/tt:Delete` is sent
+  when the object leaves the world. Static objects are map drawing only and never appear as targets.
+- A radar's video streams are its ONVIF profiles. Without a stream list an old radar keeps its one
+  computed legacy profile **Radar View** (`Profile_1`, JPEG 1280×720 at 10 fps with quality 70 on
+  `/{radarId}`). Any stream may be JPEG or H.264 (when ffmpeg is available) with its own resolution,
+  frame rate, quality, bitrate and key-frame interval, and every streaming path carries video on
+  `track1` and metadata on `track2` (`vnd.onvif.metadata/90000`). The same pipeline serves RTSP,
+  Motion JPEG preview, snapshots and `/onvif/snapshot.jpg`.
+- The picture is an orthogonal top-down map of the whole world, north up, with no zoom, crop or
+  field of view: terrain, roads, building footprints, trees and other static objects form the cached
+  map layer, and **every** moving object of the world is drawn over it with a contrasting outline
+  (people as circles, cars and aircraft as oriented rectangles with a direction arrow; markers never
+  smaller than 12 px, centred on the exact position). The map bounds cover the terrain, all static
+  footprints, every point of every route and the current positions, and expand before a frame is
+  drawn rather than clipping an object; ordinary movement never rescales the map. `BoundingBox` is
+  the rectangle of the marker painted for that stream's frame; the renderer cannot drop a target.
+- Each object carries a canonical state computed from the world at the sample moment: world metres
+  (X east, Y up, Z south) in `urn:onvifsim` `tt:Appearance/tt:Extension/ons:GroundTruth` (`Position`,
+  `Velocity`, `Dimensions`, `Orientation` yaw/pitch/roll, `TrueHeading`, `CourseOverGround`,
+  `HeightAboveGround`, `VerticalSpeed`; units and reference in attributes), WGS84 lat/lon/elevation
+  in `tt:GeoLocation` (sea-level elevation is the anchor elevation plus world Y, height above
+  terrain subtracts the terrain under the object), `tt:Behaviour/Speed` and
+  `tt:Behaviour/Direction` in the device frame. `TrueHeading`/`CourseOverGround` are true azimuths
+  from true north; the course is absent when there is no horizontal motion. Body orientation and
+  direction of travel are independent (a sideways-flying aircraft differs). Aircraft are classed
+  `Aircraft` (fixed wing) and `Drone` (quadcopter), matching the camera analytics.
 - ONVIF Device, Media2 and Analytics services (`GetSupportedMetadata` with the `urn:onvifsim` type
   and a deterministic `SampleFrame`), WS-Discovery, and authentication with per-radar users as on
-  cameras.
+  cameras. Media2 reads and writes the radar's stream settings (`SetVideoEncoderConfiguration`),
+  lists each stream as a profile with its encoder, metadata and analytics configurations, and does
+  not advertise camera-only capabilities such as PTZ, Imaging or rotation.
 - **ONVIF Profile M.** With at least one user the radar advertises
   `onvif://www.onvif.org/Profile/M` and implements the mandatory Profile M interface set: Device,
   Media2 and Analytics services with their `GetServiceCapabilities`; WS-Discovery with `GetScopes`,
   `GetDiscoveryMode`/`SetDiscoveryMode` and `SetScopes`/`AddScopes`/`RemoveScopes`; `SystemReboot`
-  (a controlled restart of the virtual radar, not a no-op); the Radar View profile with
+  (a controlled restart of the virtual radar, not a no-op); each radar profile with
   `AddConfiguration`/`RemoveConfiguration`, metadata configuration get/options/set including the
   `Events` presence and topic filter; analytics module management (`GetSupportedAnalyticsModules`,
   `GetAnalyticsModules`, `CreateAnalyticsModules`, `ModifyAnalyticsModules`,
@@ -96,12 +109,15 @@ editor, and put away the ones you no longer use without losing them.
   `tns1:Media/ConfigurationChanged` events; and RTSP over RTP/UDP, RTP/RTSP/TCP, RTP/RTSP/HTTP/TCP
   and RTP/RTSP/HTTPS/TCP (an HTTP GET/POST tunnel on the radar's ONVIF port, plain or over TLS with
   a configurable certificate or an ephemeral self-signed one whose SAN matches the address the
-  client connected to). The profile's configuration set drives the RTSP stream: removing
-  `VideoEncoder` or `Metadata` removes the corresponding track, removing `Analytics` stops the
-  ground-truth documents, and events configured in `Metadata` are carried in the metadata stream.
-  Profile M requires HTTP Digest and RTSP Digest, so with no users the radar is open, does not
-  advertise `Profile/M`, and is a simulator relaxation, not a Profile M configuration. Camera-only
-  steps `OnvifLib.Probe` tries (OSD, rules, DeviceIO) answer `ActionNotSupported`.
+  client connected to). The legacy fields (`profileName`, `profileConfigurations`, `metadata`,
+  `analyticsModuleName`) remain the settings of `Profile_1`; other profiles keep their own settings
+  in `profileSettings`, with tokens `Profile_N`, `VideoEncoder_N`, `Metadata_N` and
+  `VideoAnalytics_N`. A profile's configuration set drives its stream: removing `VideoEncoder` or
+  `Metadata` removes the corresponding track, removing `Analytics` stops the ground-truth
+  documents, and events configured in `Metadata` are carried in the metadata stream. Profile M
+  requires HTTP Digest and RTSP Digest, so with no users the radar is open, does not advertise
+  `Profile/M`, and is a simulator relaxation, not a Profile M configuration. Camera-only steps
+  `OnvifLib.Probe` tries (OSD, rules, DeviceIO) answer `ActionNotSupported`.
 
 **Devices you can wire**
 - A camera carries ONVIF relay outputs and digital inputs, and a wire joins a relay of one camera to
@@ -149,9 +165,10 @@ editor, and put away the ones you no longer use without losing them.
 - Find every object, camera, road, person, moving car and aircraft in the contents tree and select
   it there — the reliable way to reach a person only a few pixels tall in the 3D view.
 - Add a virtual radar from the palette; it has no place in the 3D scene, so it is created at once
-  and listed under **Radars** in the contents tree. Its card edits the name, ONVIF and RTSP ports,
-  bind address and users, shows the ONVIF URL and RTSP URI, and describes the fixed **Radar View**
-  profile read-only — the radar has no video settings, no zoom and no 3D marker.
+  and listed under **Radars** in the contents tree. Its card shows a pinned whole-world Motion JPEG
+  preview through the selected JPEG stream's pipeline, lets the user pick the preview stream, edit
+  or add JPEG and H.264 streams, and edits the name, ONVIF and RTSP ports, bind address and users.
+  The radar has no video zoom, crop or 3D marker.
 - Every edit is live, on all streams within a moment; undo and redo; no Save button.
 - Worlds are JSON files you can keep in git; an HTTP API changes them from scripts and tests.
 
@@ -475,14 +492,15 @@ are the camera's `users` in the active world file (Digest or Basic; the default 
 camera with no users accepts anyone. Resolution, frame rate and JPEG quality are per camera
 (`video` in the active world file, 640×360 at 10 fps by default).
 
-A virtual radar has one fixed stream of its own, served only on its RTSP port (`rtspPort`; `0` keeps
-the global `--rtsp-port`) at `rtsp://<host>:<port>/<radar id>`, and its path is unique across the
-world together with camera and replay paths. `track1` is its synthetic top-down video (Motion JPEG,
-RTP/JPEG, 1280×720, 10 fps) and `track2` its metadata (`m=application`,
-`vnd.onvif.metadata/90000`), in the same stream; credentials are the radar's `users` (Digest or
-Basic, open when empty). Unlike a camera, the radar has no other profiles, its video settings are
-fixed, and its own RTSP port and bind address apply as on a camera. Players and ffmpeg-based tools
-see an ordinary video stream with a data track:
+A virtual radar serves each of its streams on its RTSP port (`rtspPort`; `0` keeps the global
+`--rtsp-port`) at its own path; the legacy default stream is `rtsp://<host>:<port>/<radar id>`, and
+every stream path is unique across the world together with camera and replay paths. `track1` is the
+stream's synthetic top-down video (Motion JPEG or H.264 as the stream says) and `track2` its
+metadata (`m=application`, `vnd.onvif.metadata/90000`), in the same stream; credentials are the
+radar's `users` (Digest or Basic, open when empty). Streams without an ffmpeg available stay in the
+world but are hidden from ONVIF and RTSP, as on cameras, and a radar may configure only H.264
+streams (its editor preview then reports that no JPEG stream is available). Players and
+ffmpeg-based tools see an ordinary video stream with a data track:
 
 ```bash
 ffprobe rtsp://localhost:8554/radar1
@@ -525,31 +543,35 @@ The boxes are where the picture draws the objects, and one hidden behind a house
 not reported; a figure shorter than 2.5% of the frame is too small to detect. Clients that do not
 want the track simply do not set it up; ffmpeg shows it as a data stream (`-map 0:d`).
 
-A radar's metadata track carries ground truth for the whole world on the radar's 10 Hz video tick:
-each `tt:Object` has `ObjectId` (an integer unique within the session), `UUID` (the world id, e.g.
-`walker-1`), `Appearance/Shape/BoundingBox` and `CenterOfGravity` in normalized frame coordinates of
-the synthetic view, `Appearance/Class` (`Human`, `Vehicle`, or `tt:Type` `Aircraft` / `Drone` with
-the schema's `ClassCandidate` value `Other` for aircraft), `GeoLocation`, `Behaviour/Speed` and
+A radar's metadata stream runs independently of any video subscriber at its own 10 Hz cadence and
+never renders video: boxes are measured in the coordinates of the profile stream's frame at the
+document's moment, and a document is produced for every world state at its sample moment. Each
+`tt:Object` has `ObjectId` (an integer from the world's target registry, unique for the world period
+and never reused), `UUID` (the world id, e.g. `walker-1`), `Appearance/Shape/BoundingBox` and
+`CenterOfGravity` in normalized frame coordinates of that profile's stream,
+`Appearance/Class` (`Human`, `Vehicle`, or `tt:Type` `Aircraft` / `Drone` with the schema's
+`ClassCandidate` value `Other` for aircraft), `GeoLocation`, `Behaviour/Speed` and
 `Behaviour/Direction`, and the extension `Appearance/Extension/ons:GroundTruth` in `urn:onvifsim`
-with `Position`, `Velocity`, `Dimensions` (width, height, depth) and `Orientation` (yaw, pitch,
-roll). Coordinates are world metres — X east, Y up, Z south — with `Position` at the centre of the
-object's base; an aircraft's Y is its absolute altitude and its `Velocity` is a full 3D vector.
-`Direction/@yaw` is the direction of the velocity vector in the device frame: 0° is to the right
-(east), 90° forward (north), normalized to [−180°, 180°]; aircraft also carry `Direction/@pitch`,
-positive while climbing, and omit `yaw` when the horizontal component is near zero. `Direction` is
-absent while the object stands still. An aircraft's `Orientation` is its body orientation; a
-quadcopter flying sideways can have `Orientation/Yaw` and `Direction/@yaw` point differently. The
-document lists the objects whose markers were actually drawn; an object that leaves the world or the
-picture is reported in `tt:ObjectTree/tt:Delete` with its `ObjectId` and `UUID`. If the same `UUID`
-returns it gets a new `ObjectId`; an `ObjectId` is not reused for the life of the session. A
-subscriber that has not read a document when the next tick replaces it still receives the earlier
-document's deletions in the newer one, so a deletion is never lost. A document goes out on every tick
-while there is something to report or to delete, and once a second as a heartbeat when the frame is
-empty.
-`SetSynchronizationPoint` makes the next tick send the full document to every metadata subscriber of
-the radar. Objects come from the world model, not from any camera's view: hidden, distant or
-`detectable: false` entities are included; static objects and parked cars are not. The vendor type
-`ons:GroundTruth` and its sample frame are served by `GetSupportedMetadata`.
+with `Position`, `Velocity`, `Dimensions` (width, height, depth), `Orientation` (yaw, pitch, roll),
+`TrueHeading`, `CourseOverGround` (present only with horizontal motion), `HeightAboveGround` and
+`VerticalSpeed`, with their units and reference attributes. Coordinates are world metres — X east, Y
+up, Z south — with `Position` at the centre of the object's base; an aircraft's Y is its absolute
+altitude and its `Velocity` is a full 3D vector. `Direction/@yaw` is the direction of the velocity
+vector in the device frame: 0° is to the right (east), 90° forward (north), normalized to [−180°,
+180°]; aircraft also carry `Direction/@pitch`, positive while climbing, and omit `yaw` when the
+horizontal component is near zero. `Direction` is absent while the object stands still.
+`TrueHeading` and `CourseOverGround` are true azimuths from true north; body orientation and
+direction of travel can differ (a quadcopter flying sideways). An object removed from the world is
+reported once in `tt:ObjectTree/tt:Delete` with its `ObjectId` and `UUID`; an `ObjectId` is never
+reused within the world period, while a new world period (world switch, whole-file replacement or
+process restart) resets the registry. A subscriber that has not read a document when the next tick
+replaces it still receives the earlier document's deletions in the newer one, so a deletion is
+never lost. A document goes out on every tick while there is something to report or to delete, and
+once a second as a heartbeat when the frame is empty.
+`SetSynchronizationPoint` makes the next tick send the full document to the metadata subscribers of
+that profile. Targets come from the world model, not from any camera's view or from the picture:
+all people, cars, aircraft and drones are always included; static objects and parked cars are not.
+The vendor type `ons:GroundTruth` and its sample frame are served by `GetSupportedMetadata`.
 
 When the metadata configuration has `Events` enabled, a radar's metadata track also carries
 `tt:Event` documents, each a `wsnt:NotificationMessage` for `tns1:Media/ProfileChanged` or
@@ -566,7 +588,9 @@ H.264 stream is served (RTP, RFC 6184) at its path, by default
 `rtsp://<host>:8554/<camera id>/h264`, with settings of its own (`h264` in the stream, 640×360, 10 fps,
 1024 kbit/s, a key frame every 10 frames by default). One ffmpeg process per stream runs while someone
 watches; a new viewer starts at the next key frame. Without ffmpeg (or with `--ffmpeg none`) H.264
-streams stay in the world but are hidden from ONVIF profiles and RTSP: cameras stream JPEG only.
+streams stay in the world but are hidden from ONVIF profiles and RTSP: cameras and radars stream
+their JPEG streams only. Radars configure H.264 streams the same way as cameras, through their
+stream list in the editor or Media2 `SetVideoEncoderConfiguration`.
 
 ```bash
 ffplay -rtsp_transport tcp rtsp://admin:admin@localhost:8554/cam1/h264

@@ -23,11 +23,6 @@ public static partial class RadarMedia
     public const string AnalyticsConfigurationToken = "VideoAnalytics_1";
     public const string SessionTimeout = "PT60S";
 
-    public const int Width = RadarStreamsModel.DefaultWidth;
-    public const int Height = RadarStreamsModel.DefaultHeight;
-    public const int Fps = RadarStreamsModel.DefaultFps;
-    public const int Quality = RadarStreamsModel.DefaultQuality;
-
     // The configuration types the Radar View profile can carry, in the canonical order they appear.
     public static readonly string[] ProfileConfigurationTypes = ["VideoSource", "VideoEncoder", "Analytics", "Metadata"];
     // The vendor analytics module and metadata type of the radar (urn:onvifsim).
@@ -44,8 +39,6 @@ public static partial class RadarMedia
 
     public static bool IsSupportedTopicDialect(string? dialect) =>
         dialect is DefaultEventTopicDialect or WsnConcreteDialect;
-
-    private static VideoModel DefaultVideo => new() { Width = Width, Height = Height, Fps = Fps, Quality = Quality };
 
     // Profile_1 owns VideoEncoder_1 / Metadata_1 / VideoAnalytics_1; other profile tokens derive the
     // same numbered configuration tokens.
@@ -234,17 +227,16 @@ public static partial class RadarMedia
         EventTopicNamespaces = metadata.EventTopicNamespaces is null ? null : new Dictionary<string, string>(metadata.EventTopicNamespaces),
     };
 
-    public static VideoSource VideoSource() => new()
-    {
-        token = VideoSourceToken,
-        Framerate = Fps,
-        Resolution = new VideoResolution { Width = Width, Height = Height },
-    };
-
     public static VideoSource VideoSource(RadarModel radar, bool hasH264)
     {
         var stream = RadarStreamsModel.VisibleStreams(radar, hasH264).FirstOrDefault();
-        if (stream == null) return VideoSource();
+        if (stream == null)
+            return new VideoSource
+            {
+                token = VideoSourceToken,
+                Framerate = RadarStreamsModel.DefaultFps,
+                Resolution = new VideoResolution { Width = RadarStreamsModel.DefaultWidth, Height = RadarStreamsModel.DefaultHeight },
+            };
         var (width, height) = RadarStreamsModel.ResolutionOf(stream);
         int fps = stream.Codec == StreamCodec.H264 ? RadarStreamsModel.H264Of(stream).Fps : RadarStreamsModel.VideoOf(stream).Fps;
         return new VideoSource
@@ -255,19 +247,21 @@ public static partial class RadarMedia
         };
     }
 
-    public static VideoSourceConfiguration VideoSourceConfiguration(bool inProfile = true) => new()
-    {
-        token = VideoSourceConfigurationToken,
-        Name = "Radar View Source",
-        UseCount = inProfile ? 1 : 0,
-        SourceToken = VideoSourceToken,
-        Bounds = new IntRectangle { x = 0, y = 0, width = Width, height = Height },
-    };
-
     public static VideoSourceConfiguration VideoSourceConfiguration(RadarModel radar, bool hasH264, bool inProfile = true)
     {
         var streams = RadarStreamsModel.VisibleStreams(radar, hasH264);
-        if (streams.Count == 0) return VideoSourceConfiguration(inProfile);
+        if (streams.Count == 0)
+            return new VideoSourceConfiguration
+            {
+                token = VideoSourceConfigurationToken,
+                Name = "Radar View Source",
+                UseCount = inProfile ? 1 : 0,
+                SourceToken = VideoSourceToken,
+                Bounds = new IntRectangle
+                {
+                    x = 0, y = 0, width = RadarStreamsModel.DefaultWidth, height = RadarStreamsModel.DefaultHeight,
+                },
+            };
         int width = 0, height = 0;
         foreach (var stream in streams)
         {
@@ -284,23 +278,6 @@ public static partial class RadarMedia
             Bounds = new IntRectangle { x = 0, y = 0, width = width, height = height },
         };
     }
-
-    public static VideoEncoder2Configuration VideoEncoderConfiguration(RadarModel radar, StreamModel stream)
-    {
-        var video = stream.Codec == StreamCodec.Jpeg ? RadarStreamsModel.VideoOf(stream) : null;
-        var h264 = stream.Codec == StreamCodec.H264 ? RadarStreamsModel.H264Of(stream) : null;
-        return Media2Config.EncoderConfiguration(stream, video, h264);
-    }
-
-    public static VideoEncoder2ConfigurationOptions VideoEncoderConfigurationOptions(RadarModel radar, StreamModel stream, bool currentResolutionFirst = true)
-    {
-        var video = stream.Codec == StreamCodec.Jpeg ? RadarStreamsModel.VideoOf(stream) : null;
-        var h264 = stream.Codec == StreamCodec.H264 ? RadarStreamsModel.H264Of(stream) : null;
-        return Media2Config.Options(stream, video, h264, currentResolutionFirst);
-    }
-
-    public static MetadataConfiguration MetadataConfiguration(RadarModel radar) =>
-        MetadataConfiguration(radar, RadarStreamsModel.DefaultToken);
 
     public static MetadataConfiguration MetadataConfiguration(RadarModel radar, string streamToken)
     {
@@ -340,9 +317,6 @@ public static partial class RadarMedia
     }
 
     public static MetadataConfigurationOptions MetadataConfigurationOptions() => CameraMedia.MetadataConfigurationOptions(hasPtz: false);
-
-    public static VideoAnalyticsConfiguration AnalyticsConfiguration(RadarModel radar) =>
-        AnalyticsConfiguration(radar, RadarStreamsModel.DefaultToken);
 
     public static VideoAnalyticsConfiguration AnalyticsConfiguration(RadarModel radar, string streamToken)
     {
@@ -390,11 +364,6 @@ public static partial class RadarMedia
             throw new OnvifFault(true, ["InvalidArgVal", "InvalidModule"], $"Analytics module '{module}' requires a Parameters element.");
         if (parameters.SimpleItem is { Length: > 0 } || parameters.ElementItem is { Length: > 0 })
             throw new OnvifFault(true, ["InvalidArgVal", "InvalidModule"], $"Analytics module '{module}' takes no parameters.");
-    }
-
-    public static void CheckVideoSourceConfiguration(string? token)
-    {
-        if (!string.IsNullOrEmpty(token) && token != VideoSourceConfigurationToken) throw OnvifFault.NoConfig(token);
     }
 
     // The configuration token of a Media2 configuration type on one profile stream, or null for an

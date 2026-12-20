@@ -1,7 +1,7 @@
 namespace OnvifSim.World;
 
-// Endpoint rules shared by cameras and radars: the ONVIF port and bind address a device asks for,
-// the RTSP port its streams are served on and the path a radar's stream takes.
+// Endpoint rules shared by cameras and radars: the ONVIF port and bind address a device asks for
+// and the RTSP port its streams are served on.
 public static class DeviceEndpoints
 {
     // The port a camera asks for: its own, or the next one after the base port in camera order.
@@ -23,7 +23,4 @@ public static class DeviceEndpoints
 
     public static int EffectiveRtspPort(int configuredPort, int defaultPort) =>
         configuredPort != 0 ? configuredPort : defaultPort;
-
-    // A radar has one fixed stream on a one-segment path, like a camera's default stream.
-    public static string RadarPath(RadarModel radar) => radar.Id;
 }

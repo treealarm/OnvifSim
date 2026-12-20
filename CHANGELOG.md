@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Radar refactoring.** A radar now uses the same stream pipeline and Media2 core as a camera while
+  remaining its own device model and top-down whole-world map. All moving objects of the world are
+  always in both the picture and the metadata, with static terrain, roads, buildings and objects
+  drawn as a cached map layer; map bounds cover every route and expand before drawing. Ground-truth
+  `ObjectId`s live in a world-period target registry, survive subscribers, stream settings and
+  radar reboots, and reset only on a world switch, whole-file replacement or process restart. Each
+  target carries canonical spatial and kinematic data (including true heading, course over ground,
+  height above terrain and vertical speed with units/references), independent of the frame size.
+  Radars have configurable JPEG/H.264 stream lists exposed as ONVIF profiles and Media2 encoder
+  settings, include an editor Motion JPEG preview with stream editing, share preview/RTSP/snapshot
+  pipelines with cameras, and keep Profile M configuration composition, metadata settings and
+  analytics modules per profile (legacy `Profile_1` fields and tokens unchanged).
 - **The Maryland world includes a radar and two drones.** Fresh installations write both the
   default village and Maryland (`maryland`) on first start. The demo world ships a campus radar
   (`radar1`, `admin`/`admin`) and two quadcopters (`drone-1`, `drone-2`) flying over the campus, so

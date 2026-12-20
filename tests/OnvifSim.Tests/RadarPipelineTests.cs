@@ -400,6 +400,41 @@ public class RadarH264PipelineTests(H264SimFactory factory) : IClassFixture<H264
     }
 
     [FfmpegFact]
+    public async Task TwoH264Clients_ShareOneEncoderAndTheLastTeardownStopsIt()
+    {
+        int port = Endpoints.PortOf(RadarId)!.Value;
+        async Task<RtspTestClient> PlayAsync()
+        {
+            var client = await RtspTestClient.ConnectAsync(port);
+            var setup = await client.RequestAsync("SETUP", RtspTestClient.Url(port, $"{RadarId}/h264/{RadarTestSupport.VideoTrack}"),
+                ("Transport", "RTP/AVP/TCP;unicast;interleaved=0-1"));
+            Assert.Equal(200, setup.Status);
+            Assert.Equal(200, (await client.RequestAsync("PLAY", RtspTestClient.Url(port, $"{RadarId}/h264"), ("Session", setup.SessionId!))).Status);
+            return client;
+        }
+
+        var first = await PlayAsync();
+        var second = await PlayAsync();
+        var firstFrame = await first.ReadFrameAsync(anyPacketStartsFrame: true).WaitAsync(RadarTestSupport.WaitTimeout);
+        var secondFrame = await second.ReadFrameAsync(anyPacketStartsFrame: true).WaitAsync(RadarTestSupport.WaitTimeout);
+        Assert.NotEmpty(firstFrame);
+        Assert.NotEmpty(secondFrame);
+        var pipeline = Feeds.GetH264(RadarId, "Profile_2");
+        Assert.NotNull(pipeline);
+        Assert.Same(pipeline, Feeds.GetH264(RadarId, "Profile_2"));
+        Assert.Equal(1, pipeline!.EncoderStartCount);
+
+        await first.DisposeAsync();
+        await second.DisposeAsync();
+        await Task.Delay(200);
+        // A new client after everyone left starts the pipeline and its single encoder again.
+        var again = await PlayAsync();
+        await again.ReadFrameAsync(anyPacketStartsFrame: true).WaitAsync(RadarTestSupport.WaitTimeout);
+        Assert.True(pipeline.EncoderStartCount >= 2, "the encoder ran once for two clients and restarted after they left");
+        await again.DisposeAsync();
+    }
+
+    [FfmpegFact]
     public async Task TwoVideoClients_ShareOneRadarPipelineFrame()
     {
         int port = Endpoints.PortOf(RadarId)!.Value;
