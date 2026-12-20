@@ -509,6 +509,64 @@ public class RadarProfileMProfilesTests(SimFactory factory) : IClassFixture<SimF
     }
 
     [Fact]
+    public async Task RemovingAStream_DropsItsProfileMSettings_SoARecreatedTokenStartsFromDefaults()
+    {
+        using var client = factory.CreateClient();
+        var setMetadata = await PostMedia2(
+            @"<SetMetadataConfiguration xmlns=""http://www.onvif.org/ver20/media/wsdl"" xmlns:tt=""http://www.onvif.org/ver10/schema"">" +
+            "<Configuration token=\"Metadata_2\"><tt:Name>Old metadata</tt:Name><tt:UseCount>1</tt:UseCount>" +
+            "<tt:Analytics>false</tt:Analytics></Configuration></SetMetadataConfiguration>");
+        Assert.NotNull(setMetadata);
+        var rename = await PostMedia2(
+            @"<AddConfiguration xmlns=""http://www.onvif.org/ver20/media/wsdl"">" +
+            "<ProfileToken>Profile_2</ProfileToken><Name>Old second</Name></AddConfiguration>");
+        Assert.NotNull(rename);
+        var stored = Store.Current.Radars.Single(r => r.Id == RadarId);
+        Assert.Equal("Old second", stored.ProfileSettings!["Profile_2"].Name);
+        Assert.Equal("Old metadata", stored.ProfileSettings["Profile_2"].Metadata!.Name);
+
+        // Removing Profile_2 in the editor must drop its settings, even when the editor sends the
+        // stale dictionary back with the update.
+        var firstStream = stored.Streams!.Single(s => s.Token == "Profile_1");
+        var remove = await client.PutAsync($"/api/radars/{RadarId}", JsonContent.Create(new
+        {
+            name = stored.Name,
+            streams = new[] { firstStream },
+            profileSettings = stored.ProfileSettings,
+        }, options: WorldStore.Json));
+        Assert.Equal(HttpStatusCode.NoContent, remove.StatusCode);
+        var removed = Store.Current.Radars.Single(r => r.Id == RadarId);
+        Assert.Null(removed.ProfileSettings);
+
+        // Adding a new stream under the same token gives it fresh defaults, not the deleted settings.
+        var recreated = new StreamModel
+        {
+            Token = "Profile_2", Name = "Recreated", Codec = StreamCodec.Jpeg, Path = SecondPath,
+            Video = new VideoModel { Width = 640, Height = 360, Fps = 5, Quality = 75 },
+        };
+        var add = await client.PutAsync($"/api/radars/{RadarId}", JsonContent.Create(new
+        {
+            name = stored.Name,
+            streams = new[] { firstStream, recreated },
+        }, options: WorldStore.Json));
+        Assert.Equal(HttpStatusCode.NoContent, add.StatusCode);
+        var restored = Store.Current.Radars.Single(r => r.Id == RadarId);
+        Assert.Null(restored.ProfileSettings);
+
+        var profiles = await PostMedia2(
+            @"<GetProfiles xmlns=""http://www.onvif.org/ver20/media/wsdl""><Type>All</Type></GetProfiles>");
+        var list = Local(RadarOnvifTest.ResponseBody(profiles), "Profiles").ToList();
+        Assert.Equal("Recreated", list[1].Elements().Single(e => e.Name.LocalName == "Name").Value);
+        var metadata = await PostMedia2(
+            @"<GetMetadataConfigurations xmlns=""http://www.onvif.org/ver20/media/wsdl"">" +
+            "<ProfileToken>Profile_2</ProfileToken></GetMetadataConfigurations>");
+        var configuration = Local(RadarOnvifTest.ResponseBody(metadata), "Configurations").Single();
+        Assert.Equal("Metadata_2", configuration.Attribute("token")!.Value);
+        Assert.Equal("Metadata", configuration.Elements().Single(e => e.Name.LocalName == "Name").Value);
+        Assert.Equal("true", configuration.Elements().Single(e => e.Name.LocalName == "Analytics").Value);
+    }
+
+    [Fact]
     public async Task EditorUpdate_WithoutProfileSettings_KeepsThem_AndExplicitNullClearsThem()
     {
         using var client = factory.CreateClient();

@@ -71,6 +71,19 @@ public static partial class RadarMedia
     private static RadarProfileModel? StoredProfile(RadarModel radar, string streamToken) =>
         radar.ProfileSettings?.FirstOrDefault(entry => string.Equals(entry.Key, streamToken, StringComparison.OrdinalIgnoreCase)).Value;
 
+    // Settings belong to the profiles that exist: when a stream is removed its entry goes too, so a
+    // later stream that reuses the token starts from defaults instead of inheriting the old profile.
+    public static void PruneProfileSettings(RadarModel radar)
+    {
+        if (radar.ProfileSettings is not { Count: > 0 } profiles) return;
+        var tokens = RadarStreamsModel.Effective(radar)
+            .Select(stream => stream.Token)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string token in profiles.Keys.Where(token => !tokens.Contains(token)).ToList())
+            profiles.Remove(token);
+        if (profiles.Count == 0) radar.ProfileSettings = null;
+    }
+
     // The mutable Profile M settings of a profile. Profile_1 keeps using the legacy fields on the
     // radar model; every other profile gets its own entry, seeded from its fallback values so a
     // partial change preserves everything else.

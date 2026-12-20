@@ -74,6 +74,14 @@ public sealed class WorldStore
         lock (_gate) return (_world, _activeName, _lastSwitch);
     }
 
+    // Runs read against the active world while it cannot be swapped, so a component keeping state
+    // for the world can check that a snapshot is still current and update atomically. The callback
+    // must only read: it runs under the store lock, as Changed handlers do.
+    public T ReadCurrent<T>(Func<WorldModel, T> read)
+    {
+        lock (_gate) return read(_world);
+    }
+
     public WorldListing Listing()
     {
         lock (_gate) return new WorldListing(_activeName, ListWorldsLocked(), ListTrashLocked());

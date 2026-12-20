@@ -32,26 +32,28 @@ public class RadarTargetRegistryTests
         var store = new WorldStore(dir.Path);
         store.Replace(World("w1", "w2"));
         var registry = new RadarTargetRegistry(store);
+        var observer = new object();
 
-        var initial = registry.Observe(store.Current, registry.Version);
+        var initial = registry.Observe(store.Current, null, observer)!;
         Assert.Equal(1, initial.ObjectIds["w1"]);
         Assert.Equal(2, initial.ObjectIds["w2"]);
         Assert.Empty(initial.Deletions);
 
         store.Update(w => w.Walkers.RemoveAll(walker => walker.Id == "w1"));
-        var afterRemove = registry.Observe(store.Current, initial.Version);
+        var afterRemove = registry.Observe(store.Current, initial.Version, observer)!;
         var deletion = Assert.Single(afterRemove.Deletions);
         Assert.Equal(("w1", 1), (deletion.Uuid, deletion.ObjectId));
         Assert.False(afterRemove.ObjectIds.ContainsKey("w1"));
         Assert.Equal(2, afterRemove.ObjectIds["w2"]);
-        Assert.Empty(registry.Observe(store.Current, afterRemove.Version).Deletions);
+        Assert.Empty(registry.Observe(store.Current, afterRemove.Version, observer)!.Deletions);
 
         // The same world id comes back as a new target with a fresh id.
         store.Update(w => w.Walkers.Add(new WalkerModel { Id = "w1", Route = [new GroundPoint(5, 5)], Speed = 0 }));
-        var afterReturn = registry.Observe(store.Current, afterRemove.Version);
+        var afterReturn = registry.Observe(store.Current, afterRemove.Version, observer)!;
         Assert.Equal(3, afterReturn.ObjectIds["w1"]);
         Assert.Equal(2, afterReturn.ObjectIds["w2"]);
         Assert.Empty(afterReturn.Deletions);
+        registry.Release(observer);
     }
 
     [Fact]
@@ -61,15 +63,76 @@ public class RadarTargetRegistryTests
         var store = new WorldStore(dir.Path);
         store.Replace(World("w1", "w2"));
         var registry = new RadarTargetRegistry(store);
-        var before = registry.Observe(store.Current, registry.Version);
+        var observer = new object();
+        var before = registry.Observe(store.Current, null, observer)!;
         Assert.Equal(2, before.ObjectIds["w2"]);
 
         store.Replace(World("w2", "w3"));
 
-        var after = registry.Observe(store.Current, registry.Version);
+        var after = registry.Observe(store.Current, null, observer)!;
         Assert.Equal(1, after.ObjectIds["w2"]);
         Assert.Equal(2, after.ObjectIds["w3"]);
         Assert.Empty(after.Deletions);
+        registry.Release(observer);
+    }
+
+    [Fact]
+    public void DeletionHistory_IsKeptOnlyForActiveObservers_AndClearedWhenNoneNeedsIt()
+    {
+        using var dir = new TempDir();
+        var store = new WorldStore(dir.Path);
+        store.Replace(World("w1", "w2"));
+        var registry = new RadarTargetRegistry(store);
+        var fast = new object();
+        var slow = new object();
+        var initial = registry.Observe(store.Current, null, fast)!;
+        Assert.NotNull(registry.Observe(store.Current, null, slow));
+
+        store.Update(w => w.Walkers.RemoveAll(walker => walker.Id == "w1"));
+        var fastAfter = registry.Observe(store.Current, initial.Version, fast)!;
+        Assert.Single(fastAfter.Deletions);
+
+        // The slow observer still has not consumed the deletion, so it is kept for that observer.
+        var slowAfter = registry.Observe(store.Current, initial.Version, slow)!;
+        Assert.Single(slowAfter.Deletions);
+
+        // Every observer has passed the deletion: a new observer must not see it any more, even if it
+        // asks from the start of the period.
+        var late = new object();
+        Assert.Empty(registry.Observe(store.Current, 0, late)!.Deletions);
+
+        // With no observers left the history is dropped at once; new streams get a full document.
+        registry.Release(fast);
+        registry.Release(slow);
+        registry.Release(late);
+        store.Update(w => w.Walkers.RemoveAll(walker => walker.Id == "w2"));
+        var fresh = registry.Observe(store.Current, 0, new object())!;
+        Assert.Empty(fresh.Deletions);
+    }
+
+    [Fact]
+    public void Observe_WithAStaleWorldSnapshot_IsRefusedAndDoesNotRollTheRegistryBack()
+    {
+        using var dir = new TempDir();
+        var store = new WorldStore(dir.Path);
+        store.Replace(World("w1", "w2"));
+        var registry = new RadarTargetRegistry(store);
+        var observer = new object();
+        var stale = store.Current;
+        var initial = registry.Observe(stale, null, observer)!;
+        Assert.Equal(1, initial.ObjectIds["w1"]);
+
+        store.Update(w => w.Walkers.RemoveAll(walker => walker.Id == "w1"));
+
+        // The stale world still contains w1. Observing it must not re-register w1 or create a second id.
+        Assert.Null(registry.Observe(stale, initial.Version, observer));
+        Assert.Null(registry.ObjectIdOf("w1"));
+        var after = registry.Observe(store.Current, initial.Version, observer)!;
+        var deletion = Assert.Single(after.Deletions);
+        Assert.Equal(("w1", 1), (deletion.Uuid, deletion.ObjectId));
+        Assert.False(after.ObjectIds.ContainsKey("w1"));
+        Assert.Equal(2, after.ObjectIds["w2"]);
+        Assert.Empty(registry.Observe(store.Current, after.Version, observer)!.Deletions);
     }
 
     [Fact]

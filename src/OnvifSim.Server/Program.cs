@@ -14,8 +14,13 @@ using OnvifSim.Streaming.H264;
 using OnvifSim.World;
 
 var options = SimOptions.Parse(args);
-// Validation is the editor's rule book, but a world opened from the library must pass it too.
-var store = new WorldStore(options.DataDirectory, world => WorldValidation.Check(world, options.OnvifBasePort, options.RtspPort));
+// Validation is the editor's rule book, but a world opened from the library must pass it too. Entries
+// of profiles whose streams are gone are dropped first, as they are when the editor saves a radar.
+var store = new WorldStore(options.DataDirectory, world =>
+{
+    foreach (var radar in world.Radars) RadarMedia.PruneProfileSettings(radar);
+    WorldValidation.Check(world, options.OnvifBasePort, options.RtspPort);
+});
 
 if (options.Bench)
 {

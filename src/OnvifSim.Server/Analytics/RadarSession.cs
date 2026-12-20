@@ -38,6 +38,8 @@ public sealed class RadarSession
     private readonly ILogger _logger;
     private readonly Lock _gate = new();
     private readonly List<RadarFrameQueue> _subscribers = [];
+    // Identity token of this session in the world's target registry's observer list.
+    private readonly object _observer = new();
     private CancellationTokenSource? _cts;
     private bool _stopped;
     private long? _metadataCursor;
@@ -106,6 +108,7 @@ public sealed class RadarSession
             CompleteAllLocked();
             ResetStateLocked();
         }
+        ReleaseObserver();
     }
 
     private void Unsubscribe(RadarFrameQueue queue)
@@ -124,7 +127,11 @@ public sealed class RadarSession
                 stopped = true;
             }
         }
-        if (stopped) _onStopped(this);
+        if (stopped)
+        {
+            ReleaseObserver();
+            _onStopped(this);
+        }
     }
 
     // Stops a session whose loop ended by itself: the radar or its stream left the world, or a tick failed.
@@ -143,8 +150,14 @@ public sealed class RadarSession
                 stopped = true;
             }
         }
-        if (stopped) _onStopped(this);
+        if (stopped)
+        {
+            ReleaseObserver();
+            _onStopped(this);
+        }
     }
+
+    private void ReleaseObserver() => _targets.Release(_observer);
 
     private async Task RunAsync(CancellationToken token)
     {
@@ -154,29 +167,37 @@ public sealed class RadarSession
             using var timer = new PeriodicTimer(MetadataInterval, _time);
             do
             {
-                var snapshot = _scene.Current;
-                var radar = snapshot.World.Radars.FirstOrDefault(r => string.Equals(r.Id, _radarId, StringComparison.OrdinalIgnoreCase));
-                var stream = radar == null ? null : RadarStreamsModel.Find(radar, _streamToken);
-                if (radar == null || stream == null)
-                {
-                    StopFromLoop();
-                    return;
-                }
-
                 RadarFrameQueue[] targets;
                 lock (_gate)
                 {
                     if (_stopped) return;
                     targets = [.. _subscribers];
                 }
-                if (targets.Length > 0)
+                if (targets.Length == 0) continue;
+                BuiltFrame built;
+                while (true)
                 {
-                    var built = BuildFrame(snapshot, stream, Stopwatch.GetTimestamp());
-                    lock (_gate)
+                    token.ThrowIfCancellationRequested();
+                    var snapshot = _scene.Current;
+                    var radar = snapshot.World.Radars.FirstOrDefault(r => string.Equals(r.Id, _radarId, StringComparison.OrdinalIgnoreCase));
+                    var stream = radar == null ? null : RadarStreamsModel.Find(radar, _streamToken);
+                    if (radar == null || stream == null)
                     {
-                        if (_stopped) return;
-                        foreach (var queue in targets) queue.PublishMetadata(built.Frame, built.Objects, built.Deleted);
+                        StopFromLoop();
+                        return;
                     }
+                    // The registry returns null when the snapshot is no longer the active world: the
+                    // frame is rebuilt from the current world instead of mixing two world copies.
+                    if (BuildFrame(snapshot, stream, Stopwatch.GetTimestamp()) is { } builtFrame)
+                    {
+                        built = builtFrame;
+                        break;
+                    }
+                }
+                lock (_gate)
+                {
+                    if (_stopped) return;
+                    foreach (var queue in targets) queue.PublishMetadata(built.Frame, built.Objects, built.Deleted);
                 }
             }
             while (await timer.WaitForNextTickAsync(token));
@@ -187,13 +208,17 @@ public sealed class RadarSession
             _logger.LogError(ex, "Radar {Radar}/{Stream}: metadata session failed", _radarId, _streamToken);
             StopFromLoop();
         }
+        finally
+        {
+            ReleaseObserver();
+        }
         _logger.LogInformation("Radar {Radar}/{Stream}: metadata session stopped", _radarId, _streamToken);
     }
 
     private sealed record BuiltFrame(
         RadarFrame Frame, IReadOnlyList<RadarDocumentObject> Objects, IReadOnlyList<GroundTruthDeletion> Deleted);
 
-    private BuiltFrame BuildFrame(SceneState.Snapshot snapshot, StreamModel stream, long captureTimestamp)
+    private BuiltFrame? BuildFrame(SceneState.Snapshot snapshot, StreamModel stream, long captureTimestamp)
     {
         var now = _time.GetUtcNow();
         var world = snapshot.World;
@@ -218,16 +243,13 @@ public sealed class RadarSession
                 throw new InvalidOperationException($"Radar view has no marker for object '{truth.Id}'.");
         }
 
-        long since;
+        long? since;
+        lock (_gate) since = _metadataCursor;
+        var targets = _targets.Observe(world, since, _observer);
+        if (targets == null) return null;
         lock (_gate)
         {
-            _metadataCursor ??= _targets.Version;
-            since = _metadataCursor.Value;
-        }
-        var targets = _targets.Observe(world, since);
-        lock (_gate)
-        {
-            if (_metadataCursor is not null) _metadataCursor = targets.Version;
+            if (!_stopped) _metadataCursor = targets.Version;
         }
         var deleted = targets.Deletions;
 

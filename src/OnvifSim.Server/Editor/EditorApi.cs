@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using OnvifSim.Analytics;
 using OnvifSim.Geometry;
 using OnvifSim.Onvif;
+using OnvifSim.Onvif.Services;
 using OnvifSim.Ptz;
 using OnvifSim.Recording;
 using OnvifSim.Rendering;
@@ -160,6 +161,7 @@ public static class EditorApi
         {
             try
             {
+                foreach (var radar in world.Radars) RadarMedia.PruneProfileSettings(radar);
                 WorldValidation.Check(world, options.OnvifBasePort, options.RtspPort);
             }
             catch (InvalidWorldException ex)
@@ -284,6 +286,9 @@ public static class EditorApi
                 // Profile M settings of additional profiles are new too; an old editor must not erase them.
                 if (stored?.ProfileSettings != null && !HasProperty(body, "profileSettings"))
                     radar.ProfileSettings = stored.ProfileSettings;
+                // Removing a stream removes its Profile M settings: a new stream with the same token
+                // gets the defaults, whether the editor sent the stale entry or left the field out.
+                RadarMedia.PruneProfileSettings(radar);
                 Upsert(world.Radars, radar, r => SameId(r.Id, id));
             });
         });

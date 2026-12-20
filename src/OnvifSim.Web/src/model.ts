@@ -430,6 +430,9 @@ export interface Radar {
   profileName?: string | null;
   profileConfigurations?: string[] | null;
   analyticsModuleName?: string | null;
+  // Profile M settings of additional profiles, keyed by stream token; the editor keeps them opaque
+  // and drops entries of removed streams so a reused token starts from defaults.
+  profileSettings?: Record<string, unknown> | null;
 }
 
 // The radar's streams as the server reads them: the explicit list, or the computed legacy stream.

@@ -198,6 +198,57 @@ public class RadarSessionTests
     }
 
     [Fact]
+    public async Task ConcurrentWorldUpdates_DuringFrameBuild_ReportEachDeletionOnce()
+    {
+        using var dir = new TempDir();
+        var (store, _, time, manager) = CreateSim(dir, w =>
+        {
+            w.Walkers.Add(Walker(RadarTestSupport.PersonId));
+            for (int i = 0; i < 100; i++)
+                w.Walkers.Add(Walker($"extra-{i}", i % 10, i / 10, 0));
+        });
+        using var subscription = manager.Subscribe(RadarId)!;
+        await FirstFrameAsync(subscription);
+
+        using var stop = new CancellationTokenSource();
+        var updater = Task.Run(async () =>
+        {
+            for (int i = 0; i < 100 && !stop.IsCancellationRequested; i++)
+            {
+                string id = $"extra-{i}";
+                store.Update(w => w.Walkers.RemoveAll(walker => walker.Id == id));
+                await Task.Delay(5);
+            }
+        });
+        var deleted = new Dictionary<string, int>(StringComparer.Ordinal);
+        int stableId = 0;
+        try
+        {
+            for (int tick = 0; tick < 15; tick++)
+            {
+                var frame = XmlFrame((await NextTickAsync(time, subscription))[0]);
+                var objects = frame.Elements(RadarTestSupport.Tt + "Object").ToList();
+                var stable = objects.Single(o => o.Attribute("UUID")!.Value == RadarTestSupport.PersonId);
+                int id = int.Parse(stable.Attribute("ObjectId")!.Value);
+                if (stableId == 0) stableId = id;
+                Assert.Equal(stableId, id);
+                foreach (var deletion in frame.Element(RadarTestSupport.Tt + "ObjectTree")?.Elements(RadarTestSupport.Tt + "Delete") ?? [])
+                {
+                    string uuid = deletion.Attribute("UUID")!.Value;
+                    int objectId = int.Parse(deletion.Attribute("ObjectId")!.Value);
+                    // A stale world snapshot must never make the same target disappear twice.
+                    Assert.True(deleted.TryAdd(uuid, objectId), $"Target {uuid} was deleted more than once.");
+                }
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await updater;
+        }
+    }
+
+    [Fact]
     public async Task RapidUnsubscribeAndResubscribe_NeverLeavesTwoSessionsForOneRadar()
     {
         using var dir = new TempDir();

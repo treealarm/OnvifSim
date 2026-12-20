@@ -37,20 +37,23 @@ public abstract class VideoStreamPipeline
 
     protected bool IsRunningLocked => _cts != null;
 
-    // Starts this pipeline's single loop when it is not running; called with Gate held.
+    // Starts this pipeline's single loop when it is not running; called with Gate held. While the
+    // previous loop is unwinding after a cancel, _cts stays set: a subscriber arriving in that
+    // window does not start a second loop beside it. RunAsync starts the next loop once the old one
+    // has completely finished, encoder disposal included.
     protected void EnsureLoopStartedLocked()
     {
         if (_cts != null) return;
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        _ = Task.Run(() => RunAsync(token), CancellationToken.None);
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        _ = Task.Run(() => RunAsync(cts), CancellationToken.None);
     }
 
-    // Stops the loop when the last subscriber leaves; called with Gate held.
+    // Stops the loop when the last subscriber leaves; called with Gate held. Cancellation is not
+    // completion: the loop remains registered until RunAsync has unwound and cleaned up.
     protected void StopLoopLocked()
     {
         _cts?.Cancel();
-        _cts = null;
     }
 
     protected abstract int SubscriberCountLocked();
@@ -60,6 +63,12 @@ public abstract class VideoStreamPipeline
 
     // Lets a subclass dispose a codec-owned resource (the H.264 encoder) when a loop ends.
     protected virtual ValueTask OnLoopFinishedAsync() => ValueTask.CompletedTask;
+
+    // Lets a subclass react when a loop has completely stopped and its registration is cleared,
+    // for example to wake threads waiting for a frame from that loop; called with Gate held.
+    protected virtual void OnLoopStoppedLocked()
+    {
+    }
 
     // Captures the current frame at the current moment for a snapshot, serialised with the loop's
     // own captures because the source buffer belongs to the source. Null when the stream is gone.
@@ -79,8 +88,9 @@ public abstract class VideoStreamPipeline
     {
     }
 
-    private async Task RunAsync(CancellationToken token)
+    private async Task RunAsync(CancellationTokenSource cts)
     {
+        var token = cts.Token;
         Logger.LogInformation("Stream {Device}/{Stream}: started", DeviceId, StreamToken);
         // Stopwatch timestamp the next frame is due at, and the one it is stamped with: frames sit on an
         // even grid like a real camera's, whatever the scheduling jitter.
@@ -114,19 +124,20 @@ public abstract class VideoStreamPipeline
         {
             await OnLoopFinishedAsync().ConfigureAwait(false);
         }
-        // Cancelled means the last subscriber left, and a new one may already have started the next
-        // run; only a loop that ended by itself has subscribers to let go.
-        if (!token.IsCancellationRequested) CompleteAllFromLoop();
-        Logger.LogInformation("Stream {Device}/{Stream}: stopped", DeviceId, StreamToken);
-    }
 
-    private void CompleteAllFromLoop()
-    {
         lock (Gate)
         {
-            CompleteAllLocked();
-            _cts?.Cancel();
-            _cts = null;
+            if (ReferenceEquals(_cts, cts))
+            {
+                // Cancelled means the last subscriber left; a new one may have arrived while this
+                // loop was unwinding, in which case the next loop starts now that this one is done.
+                // A loop that ended by itself has subscribers to let go.
+                if (!token.IsCancellationRequested) CompleteAllLocked();
+                _cts = null;
+                if (token.IsCancellationRequested && SubscriberCountLocked() > 0) EnsureLoopStartedLocked();
+                OnLoopStoppedLocked();
+            }
         }
+        Logger.LogInformation("Stream {Device}/{Stream}: stopped", DeviceId, StreamToken);
     }
 }

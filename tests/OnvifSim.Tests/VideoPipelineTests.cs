@@ -150,6 +150,101 @@ public class VideoPipelineTests
         Assert.True(after.Jpeg.Length > 0);
     }
 
+    private sealed class ProbePipeline : VideoStreamPipeline
+    {
+        private readonly TaskCompletionSource _firstPublishEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseFirstPublish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _subscribers;
+        private int _publishes;
+        private int _concurrentPublishes;
+        private int _overlap;
+
+        public ProbePipeline(SceneState scene, IVideoFrameSource source)
+            : base("dev", "Profile_1", StreamCodec.Jpeg, scene, source, TimeProvider.System, NullLogger.Instance)
+        {
+        }
+
+        public Task FirstPublishEntered => _firstPublishEntered.Task;
+        public int PublishCount => Volatile.Read(ref _publishes);
+        public bool OverlapDetected => Volatile.Read(ref _overlap) != 0;
+
+        public void ReleaseFirstPublish() => _releaseFirstPublish.TrySetResult();
+
+        public void AddSubscriber()
+        {
+            lock (Gate)
+            {
+                _subscribers++;
+                EnsureLoopStartedLocked();
+            }
+        }
+
+        public void RemoveSubscriber()
+        {
+            lock (Gate)
+            {
+                _subscribers--;
+                if (_subscribers == 0) StopLoopLocked();
+            }
+        }
+
+        protected override int SubscriberCountLocked() => _subscribers;
+
+        protected override void CompleteAllLocked() => _subscribers = 0;
+
+        protected override async Task PublishAsync(
+            SceneState.Snapshot snapshot, VideoEncodingSettings settings, CapturedFrame frame, long captureTimestamp, CancellationToken token)
+        {
+            if (Interlocked.Increment(ref _concurrentPublishes) > 1) Volatile.Write(ref _overlap, 1);
+            if (Interlocked.Increment(ref _publishes) == 1)
+            {
+                _firstPublishEntered.TrySetResult();
+                await _releaseFirstPublish.Task;
+            }
+            Interlocked.Decrement(ref _concurrentPublishes);
+        }
+    }
+
+    [Fact]
+    public async Task UnsubscribeThenSubscribe_WaitsForTheOldLoopToFinishBeforeStartingTheNext()
+    {
+        var (_, scene) = CreateWorld();
+        var source = new FakeSource { Fps = 30 };
+        var pipeline = new ProbePipeline(scene, source);
+
+        pipeline.AddSubscriber();
+        await pipeline.FirstPublishEntered.WaitAsync(TimeSpan.FromSeconds(5));
+        // The old loop is still inside PublishAsync when the last subscriber leaves and a new one
+        // arrives: the new subscriber must not start a second loop beside it.
+        pipeline.RemoveSubscriber();
+        pipeline.AddSubscriber();
+        await Task.Delay(150);
+        Assert.Equal(1, pipeline.PublishCount);
+        Assert.False(pipeline.OverlapDetected);
+
+        pipeline.ReleaseFirstPublish();
+        await WaitUntilAsync(() => pipeline.PublishCount >= 2, timeoutMs: 3000);
+        Assert.False(pipeline.OverlapDetected);
+        pipeline.RemoveSubscriber();
+    }
+
+    [Fact]
+    public async Task ActiveStream_SnapshotReturnsTheLastPublishedFrame_WithoutCapturingOrEncodingAgain()
+    {
+        var (_, scene) = CreateWorld();
+        var source = new FakeSource { Fps = 1 };
+        var pipeline = new JpegStreamPipeline("dev", "Profile_1", scene, source, TimeProvider.System, NullLogger.Instance);
+        using var subscription = pipeline.Subscribe();
+        var frame = await NextAsync(subscription);
+        int captures = source.CaptureCount;
+
+        var snapshot = pipeline.SnapshotJpeg();
+
+        Assert.NotNull(snapshot);
+        Assert.Same(frame.Jpeg, snapshot);
+        Assert.Equal(captures, source.CaptureCount);
+    }
+
     [Fact]
     public async Task LastSubscriberLeaving_StopsCapture_AndSnapshotUsesTheSameSourceAndCache()
     {
@@ -266,6 +361,31 @@ public class VideoPipelineTests
         var after = await first.Frames.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotEmpty(after.Nals);
         Assert.True(after.CaptureTimestamp > unit.CaptureTimestamp);
+    }
+
+    [FfmpegFact]
+    public async Task H264Pipeline_RapidUnsubscribeAndResubscribe_UsesOneLoopAndEncoderPerRun()
+    {
+        var ffmpeg = H264Support.Detect(new SimOptions(), NullLogger.Instance).FfmpegPath!;
+        var (_, scene) = CreateWorld();
+        var source = new FakeSource { Codec = StreamCodec.H264, Width = 64, Height = 48, Fps = 30, BitrateKbps = 128, GovLength = 5 };
+        var pipeline = new H264StreamPipeline("dev", "Profile_1", scene, source, ffmpeg, TimeProvider.System, NullLogger.Instance);
+
+        for (int cycle = 1; cycle <= 5; cycle++)
+        {
+            var subscription = pipeline.Subscribe();
+            try
+            {
+                var unit = await subscription.Frames.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(unit.IsKeyFrame);
+                Assert.Equal(cycle, pipeline.EncoderStartCount);
+            }
+            finally
+            {
+                // The next cycle resubscribes at once, while the cancelled loop is still unwinding.
+                subscription.Dispose();
+            }
+        }
     }
 
     [Fact]

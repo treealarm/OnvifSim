@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { radarMjpegUrl } from '../api';
-import { effectiveRadarStreams, type H264Settings, type Radar, type ServerStatus, type VideoSettings } from '../model';
+import { effectiveRadarStreams, type H264Settings, type Radar, type ServerStatus, type StreamModel, type VideoSettings } from '../model';
 import { removeSelected, updateRadar, useEditor } from '../store';
 import { InspectorTitle } from './FindButton';
 import { BlurTextField, NumberField, Section, SelectField, TextField } from './fields';
@@ -16,6 +16,19 @@ export function RadarInspector({ radar }: { radar: Radar }) {
   const status = useEditor((s) => s.status);
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const change = (patch: Partial<Radar>) => updateRadar({ ...radar, ...patch });
+  // Removing a stream drops its Profile M settings with it, so adding a stream that reuses the token
+  // later starts from the defaults. The server applies the same rule to older editors.
+  const changeStreams = (next: StreamModel[]) => {
+    if (radar.profileSettings == null) {
+      change({ streams: next });
+      return;
+    }
+    const tokens = new Set(next.map((stream) => stream.token.toLowerCase()));
+    const kept = Object.fromEntries(
+      Object.entries(radar.profileSettings).filter(([token]) => tokens.has(token.toLowerCase())),
+    );
+    change({ streams: next, profileSettings: Object.keys(kept).length > 0 ? kept : null });
+  };
   const streams = effectiveRadarStreams(radar);
   const jpegStreams = streams.filter((stream) => stream.codec === 'jpeg');
   const selected = jpegStreams.find((stream) => stream.token === selectedToken) ?? jpegStreams[0];
@@ -74,7 +87,7 @@ export function RadarInspector({ radar }: { radar: Radar }) {
         defaultVideo={defaultRadarVideo}
         defaultH264={defaultRadarH264}
         h264Available={status?.h264 !== false}
-        onChange={(streams) => change({ streams })}
+        onChange={changeStreams}
       />
 
       <Section title="Access">
