@@ -1,21 +1,25 @@
-import type { Radar, ServerStatus } from '../model';
+import { Fragment, useState } from 'react';
+import { radarMjpegUrl } from '../api';
+import { effectiveRadarStreams, type H264Settings, type Radar, type ServerStatus, type VideoSettings } from '../model';
 import { removeSelected, updateRadar, useEditor } from '../store';
 import { InspectorTitle } from './FindButton';
-import { BlurTextField, NumberField, Section, TextField } from './fields';
+import { BlurTextField, NumberField, Section, SelectField, TextField } from './fields';
+import { StreamsEditor } from './StreamsEditor';
 import { Users } from './UsersSection';
+import { VideoPicture } from './VideoPicture';
 
-// The radar's one fixed Media2 profile (RadarMedia), shown read-only: the video settings are not
-// configurable in M5.
-const profile = {
-  name: 'Radar View',
-  resolution: '1280 × 720',
-  frameRate: '10 fps',
-  codec: 'Motion JPEG (JPEG)',
-};
+// Defaults a newly added radar stream starts with: the legacy stream's full-world map settings.
+const defaultRadarVideo: VideoSettings = { width: 1280, height: 720, fps: 10, quality: 70, rotate: 0 };
+const defaultRadarH264: H264Settings = { width: 1280, height: 720, fps: 10, bitrateKbps: 1024, govLength: 10 };
 
 export function RadarInspector({ radar }: { radar: Radar }) {
   const status = useEditor((s) => s.status);
+  const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const change = (patch: Partial<Radar>) => updateRadar({ ...radar, ...patch });
+  const streams = effectiveRadarStreams(radar);
+  const jpegStreams = streams.filter((stream) => stream.codec === 'jpeg');
+  const selected = jpegStreams.find((stream) => stream.token === selectedToken) ?? jpegStreams[0];
+  const selectedVideo = selected?.video ?? defaultRadarVideo;
 
   return (
     <>
@@ -25,12 +29,53 @@ export function RadarInspector({ radar }: { radar: Radar }) {
             {radar.name || radar.id} <span className="muted">{radar.id}</span>
           </h2>
         </InspectorTitle>
+        {selected ? (
+          <VideoPicture
+            src={radarMjpegUrl(radar.id, selected.token)}
+            width={selectedVideo.width}
+            height={selectedVideo.height}
+            alt={`Whole-world radar map of ${radar.name || radar.id}`}
+          />
+        ) : (
+          <p className="muted">No JPEG stream is configured for preview. Add one below to show the whole-world map.</p>
+        )}
       </div>
       {status && <Addresses radar={radar} status={status} />}
 
       <Section title="Radar">
         <TextField label="Name" value={radar.name} onChange={(name) => change({ name })} />
       </Section>
+
+      <Section title="Preview">
+        {selected ? (
+          <>
+            <SelectField
+              label="Preview stream"
+              value={selected.token}
+              options={jpegStreams.map((stream) => ({
+                value: stream.token,
+                label: `${stream.name || stream.token} (${stream.token})`,
+              }))}
+              onChange={setSelectedToken}
+            />
+            <p className="muted">
+              {selected.name || selected.token}: {selectedVideo.width} × {selectedVideo.height}, {selectedVideo.fps} fps.
+              The picture covers the whole world; resolution changes detail, not which targets are shown.
+            </p>
+          </>
+        ) : (
+          <p className="muted">No JPEG stream is available for the preview.</p>
+        )}
+      </Section>
+
+      <StreamsEditor
+        deviceId={radar.id}
+        streams={streams}
+        defaultVideo={defaultRadarVideo}
+        defaultH264={defaultRadarH264}
+        h264Available={status?.h264 !== false}
+        onChange={(streams) => change({ streams })}
+      />
 
       <Section title="Access">
         <BlurTextField
@@ -46,9 +91,8 @@ export function RadarInspector({ radar }: { radar: Radar }) {
 
       <Section title="Profile">
         <p className="muted">
-          Fixed profile “{profile.name}”: {profile.resolution}, {profile.frameRate}, {profile.codec}, a synthetic top-down
-          view of the whole world with an ONVIF metadata track. Its settings are read-only, and the radar has no zoom or
-          3D marker.
+          The radar always shows the whole world. Each stream is an ONVIF profile; the radar has no zoom, crop or 3D
+          marker in the scene.
         </p>
       </Section>
 
@@ -64,13 +108,18 @@ function Addresses({ radar, status }: { radar: Radar; status: ServerStatus }) {
   const shownHost = host.includes(':') ? `[${host}]` : host;
   const port = status.radarPorts?.[radar.id];
   const rtspPort = status.radarRtspPorts?.[radar.id] ?? status.rtspPort;
+  const streams = effectiveRadarStreams(radar).filter((stream) => stream.codec !== 'h264' || status.h264);
   return (
     <>
       <dl className="addresses">
         <dt>ONVIF</dt>
         <dd>{port ? `http://${shownHost}:${port}/onvif/device_service` : 'not served (port taken?)'}</dd>
-        <dt>RTSP {profile.name}</dt>
-        <dd>{rtspPort ? `rtsp://${shownHost}:${rtspPort}/${radar.id}` : 'not served (port taken?)'}</dd>
+        {streams.map((stream) => (
+          <Fragment key={stream.token}>
+            <dt>RTSP {stream.name || (stream.codec === 'jpeg' ? 'JPEG' : 'H.264')}</dt>
+            <dd>{rtspPort ? `rtsp://${shownHost}:${rtspPort}/${stream.path}` : 'not served (port taken?)'}</dd>
+          </Fragment>
+        ))}
       </dl>
       <p className="muted">The URI carries no credentials: clients sign in with Digest using the users below.</p>
     </>

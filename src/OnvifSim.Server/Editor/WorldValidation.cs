@@ -516,8 +516,6 @@ public static partial class WorldValidation
             Require(streams.Count is >= 1 and <= RadarStreamsModel.MaxStreams,
                 $"Radar {radar.Id}: a radar needs 1..{RadarStreamsModel.MaxStreams} streams, got {streams.Count}.");
             RequireUnique(streams.Select(s => s.Token), $"Radar {radar.Id}: stream token");
-            Require(streams.Any(stream => stream.Codec == StreamCodec.Jpeg),
-                $"Radar {radar.Id}: at least one JPEG stream is required.");
             foreach (var stream in streams)
             {
                 CheckStream($"Radar {radar.Id}", stream, allowRotation: false);

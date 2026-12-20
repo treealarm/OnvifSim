@@ -423,8 +423,27 @@ export interface Radar {
   bindAddress?: string | null;
   // 0 uses the simulator's global RTSP port.
   rtspPort: number;
-  // No users: the radar asks for no credentials.
+  // The radar asks for no credentials when this is empty.
   users: User[];
+  // The radar's streams, each an ONVIF profile. Absent keeps the legacy Profile_1 JPEG stream.
+  streams?: StreamModel[] | null;
+  profileName?: string | null;
+  profileConfigurations?: string[] | null;
+  analyticsModuleName?: string | null;
+}
+
+// The radar's streams as the server reads them: the explicit list, or the computed legacy stream.
+export function effectiveRadarStreams(radar: Radar): StreamModel[] {
+  if (radar.streams) return radar.streams;
+  return [
+    {
+      token: 'Profile_1',
+      name: 'Radar View',
+      codec: 'jpeg',
+      path: radar.id,
+      video: { width: 1280, height: 720, fps: 10, quality: 70, rotate: 0 },
+    },
+  ];
 }
 
 export interface World {

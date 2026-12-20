@@ -112,6 +112,12 @@ async function worldsOf(response: Response): Promise<WorldsInfo> {
   return (await response.json()) as WorldsInfo;
 }
 
+// The radar's preview and snapshot endpoints, through the selected JPEG stream's pipeline.
+export const radarMjpegUrl = (id: string, token: string) =>
+  `/api/radars/${encodeURIComponent(id)}/mjpeg?token=${encodeURIComponent(token)}`;
+export const radarSnapshotUrl = (id: string, token: string) =>
+  `/api/radars/${encodeURIComponent(id)}/snapshot.jpg?token=${encodeURIComponent(token)}`;
+
 export const api = {
   about: () => send('GET', '/api/about').then((r) => r.json() as Promise<BuildInfo>),
   putObject: (obj: ObjectDraft) => send('PUT', `/api/objects/${encodeURIComponent(obj.id)}`, obj),

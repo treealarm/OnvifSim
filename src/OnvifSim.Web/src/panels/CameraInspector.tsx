@@ -3,12 +3,9 @@ import {
   aircraftKindNames,
   effectiveStreams,
   kindColor,
-  streamH264,
-  streamVideo,
   type CameraModel,
   type PtzSettings,
   type ServerStatus,
-  type StreamModel,
   type Vec3,
 } from '../model';
 import { changeCameraKind, removeSelected, updateCamera, useEditor } from '../store';
@@ -17,10 +14,8 @@ import { DeviceIoSection } from './DeviceIoSection';
 import { InspectorTitle } from './FindButton';
 import { BlurTextField, CheckboxField, ColorField, NumberField, Section, SelectField, TextField } from './fields';
 import { PtzControl } from './PtzControl';
+import { StreamsEditor } from './StreamsEditor';
 import { Users } from './UsersSection';
-
-// The sizes the Media service offers ONVIF clients (CameraMedia.StandardResolutions).
-const standardResolutions = ['320x240', '640x360', '640x480', '1280x720', '1920x1080'];
 
 const kindOptions = [
   { value: 'fixed', label: 'Fixed' },
@@ -122,7 +117,14 @@ export function CameraInspector({ camera }: { camera: CameraModel }) {
           section is of no use buried under two panels of encoder settings. */}
       <DeviceIoSection camera={camera} showDevices={showDevices} onShowDevices={setShowDevices} />
 
-      <StreamsSection camera={camera} h264Available={status?.h264 !== false} onChange={(streams) => change({ streams })} />
+      <StreamsEditor
+        deviceId={camera.id}
+        streams={effectiveStreams(camera)}
+        defaultVideo={camera.video}
+        defaultH264={camera.h264}
+        h264Available={status?.h264 !== false}
+        onChange={(streams) => change({ streams })}
+      />
 
       <Section title="Image">
         <NumberField label="Brightness" value={camera.imaging.brightness} min={0} max={100} slider onChange={(brightness) => change({ imaging: { ...camera.imaging, brightness } })} />
@@ -183,138 +185,6 @@ function Addresses({ camera, status }: { camera: CameraModel; status: ServerStat
       <dt>RTSP replay</dt>
       <dd>{rtspPort ? `rtsp://${credentials}${shownHost}:${rtspPort}/${camera.id}/replay` : 'not served (port taken?)'}</dd>
     </dl>
-  );
-}
-
-// The camera's streams, each an ONVIF profile. Editing a stream of a legacy camera materializes the
-// list; adding one picks the next free Profile_N token and a path under the camera id.
-function StreamsSection({
-  camera,
-  h264Available,
-  onChange,
-}: {
-  camera: CameraModel;
-  h264Available: boolean;
-  onChange: (streams: StreamModel[]) => void;
-}) {
-  const streams = effectiveStreams(camera);
-  const update = (index: number, patch: Partial<StreamModel>) =>
-    onChange(streams.map((stream, i) => (i === index ? { ...stream, ...patch } : stream)));
-  const remove = (index: number) => onChange(streams.filter((_, i) => i !== index));
-  function add(codec: 'jpeg' | 'h264') {
-    const token = nextStreamToken(streams);
-    const number = token.slice('Profile_'.length);
-    const path = `${camera.id}/stream${number}`;
-    const stream: StreamModel = codec === 'jpeg'
-      ? { token, name: `JPEG ${number}`, codec, path, video: { ...camera.video, rotate: 0 } }
-      : { token, name: `H.264 ${number}`, codec, path, h264: { ...camera.h264 } };
-    onChange([...streams, stream]);
-  }
-  return (
-    <Section title="Streams">
-      {streams.map((stream, index) => (
-        <StreamCard
-          key={stream.token}
-          camera={camera}
-          stream={stream}
-          h264Available={h264Available}
-          onChange={(patch) => update(index, patch)}
-          onRemove={streams.length > 1 ? () => remove(index) : undefined}
-        />
-      ))}
-      {streams.length < 8 && (
-        <div className="stream-add">
-          <button type="button" onClick={() => add('jpeg')}>
-            Add JPEG stream
-          </button>
-          <button type="button" onClick={() => add('h264')}>
-            Add H.264 stream
-          </button>
-        </div>
-      )}
-    </Section>
-  );
-}
-
-function StreamCard({
-  camera,
-  stream,
-  h264Available,
-  onChange,
-  onRemove,
-}: {
-  camera: CameraModel;
-  stream: StreamModel;
-  h264Available: boolean;
-  onChange: (patch: Partial<StreamModel>) => void;
-  onRemove?: () => void;
-}) {
-  const video = streamVideo(camera, stream);
-  const h264 = streamH264(camera, stream);
-  return (
-    <div className="stream-card">
-      <div className="stream-head">
-        <strong>{stream.name || stream.token}</strong>
-        <span className="muted">
-          {stream.token} · {stream.codec === 'jpeg' ? 'JPEG' : 'H.264'}
-        </span>
-        {onRemove && (
-          <button type="button" onClick={onRemove}>
-            Remove
-          </button>
-        )}
-      </div>
-      <BlurTextField label="Stream name" value={stream.name} onChange={(name) => onChange({ name })} />
-      <BlurTextField label="RTSP path" value={stream.path} onChange={(path) => onChange({ path })} />
-      {stream.codec === 'jpeg' ? (
-        <>
-          <ResolutionField
-            width={video.width}
-            height={video.height}
-            onChange={(width, height) => onChange({ video: { ...video, width, height } })}
-          />
-          <NumberField label="Frame rate" value={video.fps} min={1} max={30} onChange={(fps) => onChange({ video: { ...video, fps } })} />
-          <NumberField label="Quality" value={video.quality} min={1} max={100} slider onChange={(quality) => onChange({ video: { ...video, quality } })} />
-        </>
-      ) : (
-        <>
-          {!h264Available && <p className="muted">ffmpeg is unavailable; ONVIF and RTSP hide this stream until it is.</p>}
-          <ResolutionField
-            width={h264.width}
-            height={h264.height}
-            onChange={(width, height) => onChange({ h264: { ...h264, width, height } })}
-          />
-          <NumberField label="Frame rate" value={h264.fps} min={1} max={30} onChange={(fps) => onChange({ h264: { ...h264, fps } })} />
-          <NumberField label="Bitrate, kbit/s" value={h264.bitrateKbps} min={64} max={16384} step={64} onChange={(bitrateKbps) => onChange({ h264: { ...h264, bitrateKbps } })} />
-          <NumberField label="Key frame every" value={h264.govLength} min={1} max={300} onChange={(govLength) => onChange({ h264: { ...h264, govLength } })} />
-        </>
-      )}
-    </div>
-  );
-}
-
-function nextStreamToken(streams: StreamModel[]): string {
-  let highest = 0;
-  for (const stream of streams) {
-    const number = /^Profile_(\d+)$/.exec(stream.token);
-    if (number) highest = Math.max(highest, Number(number[1]));
-  }
-  return `Profile_${highest + 1}`;
-}
-
-function ResolutionField({ width, height, onChange }: { width: number; height: number; onChange: (width: number, height: number) => void }) {
-  const current = `${width}x${height}`;
-  const sizes = standardResolutions.includes(current) ? standardResolutions : [...standardResolutions, current];
-  return (
-    <SelectField
-      label="Resolution"
-      value={current}
-      options={sizes.map((size) => ({ value: size, label: size.replace('x', ' × ') }))}
-      onChange={(size) => {
-        const [w, h] = size.split('x').map(Number);
-        onChange(w, h);
-      }}
-    />
   );
 }
 

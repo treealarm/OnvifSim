@@ -106,6 +106,13 @@ public class RadarStreamModelTests
         var with = RadarStreamsModel.VisibleStreams(radar, hasH264: true);
         Assert.Equal(["Profile_1", "Profile_2"], with.Select(s => s.Token));
         Assert.Equal("Profile_1", RadarStreamsModel.PreviewStream(radar)!.Token);
+
+        // A radar may configure only H.264 streams; nothing is offered without an encoder and preview
+        // reports no suitable stream rather than creating its own renderer.
+        var h264Only = Radar(r => r.Streams = [H264()]);
+        Assert.Empty(RadarStreamsModel.VisibleStreams(h264Only, hasH264: false));
+        Assert.Null(RadarStreamsModel.PreviewStream(h264Only));
+        Check(h264Only);
     }
 
     [Fact]
@@ -116,7 +123,6 @@ public class RadarStreamModelTests
         Invalid(r => r.Streams = []);
         Invalid(r => r.Streams = [new StreamModel { Token = "Profile_1", Name = "No video", Codec = StreamCodec.Jpeg, Path = "radar-streams/a" }]);
         Invalid(r => r.Streams = [new StreamModel { Token = "Profile_1", Name = "No h264", Codec = StreamCodec.H264, Path = "radar-streams/a" }]);
-        Invalid(r => r.Streams = [H264()]); // radar keeps at least one JPEG stream
 
         var badJpeg = Jpeg();
         badJpeg.Video!.Width = 1279;

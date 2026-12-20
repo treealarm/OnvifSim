@@ -512,6 +512,48 @@ test('a virtual radar is added, edited and removed in the editor', async ({ page
   }
 });
 
+test('a radar inspector previews the whole world and edits its streams live', async ({ page, request }) => {
+  await openEditor(page);
+  let radarId = '';
+  try {
+    await openGroup(page, 'Add');
+    await page.getByRole('button', { name: 'Virtual radar', exact: true }).click();
+    const heading = page.getByRole('heading', { level: 2 });
+    radarId = (await heading.locator('span').textContent()) ?? '';
+    expect(radarId).not.toBe('');
+    await expect(page.locator('.inspector')).toContainText('Radar View');
+    await expect(page.locator('.inspector')).toContainText('1280 × 720');
+
+    // The pinned preview is the radar's own MJPEG endpoint for its first JPEG stream, and it decodes.
+    const preview = page.locator('.inspector .preview img');
+    await expect(preview).toHaveAttribute('src', new RegExp(`/api/radars/${radarId}/mjpeg\\?token=Profile_1`));
+    await expect.poll(async () => await preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    await expect.poll(async () => await preview.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(720);
+
+    // Add a second JPEG stream at a smaller resolution and pick it for the preview.
+    await page.getByRole('button', { name: 'Add JPEG stream', exact: true }).click();
+    const card = page.locator('.stream-card').filter({ hasText: 'Profile_2' });
+    await card.getByLabel('Resolution', { exact: true }).selectOption('320x240');
+    await expect.poll(async () => (await radarById(request, radarId))?.streams?.length).toBe(2);
+    await expect.poll(async () => (await radarById(request, radarId))?.streams?.at(-1)?.path).toBe(`${radarId}/stream2`);
+    await expect.poll(async () => (await radarById(request, radarId))?.streams?.at(-1)?.video?.width).toBe(320);
+
+    await page.getByLabel('Preview stream', { exact: true }).selectOption('Profile_2');
+    await expect(preview).toHaveAttribute('src', new RegExp(`/api/radars/${radarId}/mjpeg\\?token=Profile_2`));
+    await expect.poll(async () => await preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(320);
+    await expect.poll(async () => await preview.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(240);
+    await expect(page.locator('.inspector')).toContainText('320 × 240');
+
+    // Removing the previewed stream closes its image and falls back to the remaining JPEG stream.
+    await card.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect.poll(async () => (await radarById(request, radarId))?.streams?.length).toBe(1);
+    await expect(preview).toHaveAttribute('src', new RegExp(`/api/radars/${radarId}/mjpeg\\?token=Profile_1`));
+    await expect.poll(async () => await preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+  } finally {
+    if (radarId) await request.delete(`/api/radars/${radarId}`);
+  }
+});
+
 test('undo and redo step through a radar creation, edit and deletion', async ({ page, request }) => {
   await openEditor(page);
   const radarId = 'radar1';
@@ -1093,6 +1135,7 @@ async function world(request: APIRequestContext) {
     radars: {
       id: string; name: string; onvifPort: number; bindAddress?: string | null; rtspPort: number;
       users: { username: string; password: string }[];
+      streams?: { token: string; name: string; codec: string; path: string; video?: { width: number; height: number; fps: number; quality: number } }[];
     }[];
     objects: {
       id: string; type: string; plate?: string | null; position: { x: number; z: number };

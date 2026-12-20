@@ -359,34 +359,65 @@ public static class EditorApi
 
         // Motion JPEG over HTTP: what the editor's camera preview shows, and any browser can open directly.
         app.MapGet("/api/cameras/{id}/mjpeg", async (string id, HttpContext ctx, FeedManager feeds, IHostApplicationLifetime lifetime) =>
+            await ServeMjpegAsync(ctx, feeds.Preview(id), lifetime));
+
+        // Radar preview: the selected JPEG stream's pipeline, the same one RTSP and snapshots use.
+        app.MapGet("/api/radars/{id}/mjpeg", async (string id, string? token, HttpContext ctx, SceneState scene,
+                RadarFeedManager feeds, IHostApplicationLifetime lifetime) =>
         {
-            var feed = feeds.Preview(id);
-            if (feed == null)
-            {
-                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
-            }
-            const string boundary = "onvifsimframe";
-            ctx.Response.ContentType = $"multipart/x-mixed-replace; boundary={boundary}";
-            ctx.Response.Headers.CacheControl = "no-store";
-            using var sub = feed.Subscribe();
-            var body = ctx.Response.Body;
-            // The stream never ends by itself, so end it on shutdown too; otherwise the host waits for it.
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, lifetime.ApplicationStopping);
-            try
-            {
-                await foreach (var frame in sub.Frames.ReadAllAsync(stop.Token))
-                {
-                    var header = Encoding.ASCII.GetBytes(
-                        $"--{boundary}\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Jpeg.Length}\r\n\r\n");
-                    await body.WriteAsync(header, stop.Token);
-                    await body.WriteAsync(frame.Jpeg, stop.Token);
-                    await body.WriteAsync("\r\n"u8.ToArray(), stop.Token);
-                    await body.FlushAsync(stop.Token);
-                }
-            }
-            catch (OperationCanceledException) { }
+            var streamToken = RadarPreviewToken(scene, id, token);
+            await ServeMjpegAsync(ctx, streamToken == null ? null : feeds.Get(id, streamToken), lifetime);
         });
+
+        app.MapGet("/api/radars/{id}/snapshot.jpg", (string id, string? token, SceneState scene, RadarFeedManager feeds) =>
+        {
+            var streamToken = RadarPreviewToken(scene, id, token);
+            var jpeg = streamToken == null ? null : feeds.Get(id, streamToken)?.SnapshotJpeg();
+            return jpeg is null ? Results.NotFound() : Results.Bytes(jpeg, "image/jpeg");
+        });
+    }
+
+    // The radar stream a preview names: the requested token when it is a JPEG stream of this radar,
+    // otherwise the first JPEG stream; null when the radar is absent or has no JPEG stream.
+    private static string? RadarPreviewToken(SceneState scene, string radarId, string? token)
+    {
+        var radar = scene.FindRadar(radarId);
+        if (radar == null) return null;
+        var stream = string.IsNullOrWhiteSpace(token)
+            ? RadarStreamsModel.PreviewStream(radar)
+            : RadarStreamsModel.Find(radar, token);
+        return stream is { Codec: StreamCodec.Jpeg } ? stream.Token : null;
+    }
+
+    // Streams already-encoded JPEG frames of one pipeline as multipart MJPEG. The subscription ends
+    // when the browser closes the connection, the pipeline stops or the host shuts down.
+    private static async Task ServeMjpegAsync(HttpContext ctx, JpegStreamPipeline? feed, IHostApplicationLifetime lifetime)
+    {
+        if (feed == null)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        const string boundary = "onvifsimframe";
+        ctx.Response.ContentType = $"multipart/x-mixed-replace; boundary={boundary}";
+        ctx.Response.Headers.CacheControl = "no-store";
+        using var sub = feed.Subscribe();
+        var body = ctx.Response.Body;
+        // The stream never ends by itself, so end it on shutdown too; otherwise the host waits for it.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, lifetime.ApplicationStopping);
+        try
+        {
+            await foreach (var frame in sub.Frames.ReadAllAsync(stop.Token))
+            {
+                var header = Encoding.ASCII.GetBytes(
+                    $"--{boundary}\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Jpeg.Length}\r\n\r\n");
+                await body.WriteAsync(header, stop.Token);
+                await body.WriteAsync(frame.Jpeg, stop.Token);
+                await body.WriteAsync("\r\n"u8.ToArray(), stop.Token);
+                await body.FlushAsync(stop.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     // What the camera's analytics sees, look by look: the boxes and object ids its metadata stream sends,

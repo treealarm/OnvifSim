@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { inputActive, relayContactClosed, type CameraModel } from '../model';
 import { useEditor } from '../store';
+import { VideoPicture } from './VideoPicture';
 
 // A person or car the camera's analytics sees, as its metadata stream reports them: the object id and
 // the box in ONVIF's normalized frame coordinates (x -1..1 left to right, y -1..1 bottom to top).
@@ -29,8 +30,12 @@ export function CameraPicture({ camera, showBoxes, showDevices }: { camera: Came
     }),
   ] : [];
   return (
-    <div className="preview" style={{ aspectRatio: `${camera.video.width} / ${camera.video.height}` }}>
-      <img src={`/api/cameras/${encodeURIComponent(camera.id)}/mjpeg`} alt={`What ${camera.name || camera.id} sees`} />
+    <VideoPicture
+      src={`/api/cameras/${encodeURIComponent(camera.id)}/mjpeg`}
+      width={camera.video.width}
+      height={camera.video.height}
+      alt={`What ${camera.name || camera.id} sees`}
+    >
       {devices.length > 0 && (
         <div className="preview-devices">
           {devices.map((line) => (
@@ -53,7 +58,7 @@ export function CameraPicture({ camera, showBoxes, showDevices }: { camera: Came
           <span>{o.id}</span>
         </div>
       ))}
-    </div>
+    </VideoPicture>
   );
 }
 
