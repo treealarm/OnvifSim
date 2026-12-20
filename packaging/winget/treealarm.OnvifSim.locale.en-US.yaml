@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
 PackageIdentifier: treealarm.OnvifSim
-PackageVersion: 0.2.1
+PackageVersion: 0.6.0
 PackageLocale: en-US
 Publisher: treealarm
 PublisherUrl: https://github.com/treealarm
@@ -32,6 +32,6 @@ Tags:
   - nvr
   - vms
   - testing
-ReleaseNotesUrl: https://github.com/treealarm/OnvifSim/releases/tag/v0.2.1
+ReleaseNotesUrl: https://github.com/treealarm/OnvifSim/releases/tag/v0.6.0
 ManifestType: defaultLocale
 ManifestVersion: 1.12.0

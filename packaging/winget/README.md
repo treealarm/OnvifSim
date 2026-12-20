@@ -3,7 +3,7 @@
 Manifests for [winget-pkgs](https://github.com/microsoft/winget-pkgs), installing the WiX MSI from
 GitHub Releases (`InstallerType: wix`) that the **msi** job of `.github/workflows/release.yml` builds.
 
-Current package: **treealarm.OnvifSim** `0.2.1` → tag `v0.2.1` → `OnvifSim-win-x64.msi`.
+Current package: **treealarm.OnvifSim** `0.6.0` → tag `v0.6.0` → `OnvifSim-win-x64.msi`.
 
 ## Validate on Windows
 
