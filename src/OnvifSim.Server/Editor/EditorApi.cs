@@ -157,10 +157,23 @@ public static class EditorApi
     private static void MapWorld(WebApplication app)
     {        app.MapGet("/api/world", (WorldStore store) => Results.Json(store.Current, WorldStore.Json));
 
-        app.MapPut("/api/world", (WorldModel world, WorldStore store, SimOptions options) =>
+        app.MapPut("/api/world", (JsonElement body, WorldStore store, SimOptions options) =>
         {
+            WorldModel? world;
             try
             {
+                world = body.Deserialize<WorldModel>(WorldStore.Json);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid(new InvalidWorldException($"The world cannot be read: {ex.Message}"));
+            }
+            if (world == null) return Invalid(new InvalidWorldException("The request has no world."));
+            try
+            {
+                // An editor from before device streams and per-profile settings leaves those fields
+                // out of its full-world save; keep the stored values unless the request clears them.
+                PreserveDeviceFieldsMissingFromRequest(world, body, store.Current);
                 foreach (var radar in world.Radars) RadarMedia.PruneProfileSettings(radar);
                 WorldValidation.Check(world, options.OnvifBasePort, options.RtspPort);
             }
@@ -688,6 +701,51 @@ public static class EditorApi
     private static bool HasProperty(JsonElement body, string name) =>
         body.ValueKind == JsonValueKind.Object &&
         body.EnumerateObject().Any(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    // Fields an old editor did not know about are absent from its full-world request; the stored
+    // device keeps them. A property present with null is an explicit clear and is left alone.
+    private static void PreserveDeviceFieldsMissingFromRequest(WorldModel world, JsonElement body, WorldModel stored)
+    {
+        foreach (var element in ArrayProperty(body, "radars"))
+        {
+            string? id = StringProperty(element, "id");
+            var radar = id == null ? null : world.Radars.FirstOrDefault(r => SameId(r.Id, id));
+            var previous = id == null ? null : stored.Radars.FirstOrDefault(r => SameId(r.Id, id));
+            if (radar == null || previous == null) continue;
+            if (!HasProperty(element, "streams")) radar.Streams = previous.Streams;
+            if (!HasProperty(element, "profileSettings")) radar.ProfileSettings = previous.ProfileSettings;
+        }
+        foreach (var element in ArrayProperty(body, "cameras"))
+        {
+            string? id = StringProperty(element, "id");
+            var camera = id == null ? null : world.Cameras.FirstOrDefault(c => SameId(c.Id, id));
+            var previous = id == null ? null : stored.Cameras.FirstOrDefault(c => SameId(c.Id, id));
+            if (camera == null || previous == null) continue;
+            if (!HasProperty(element, "streams")) camera.Streams = previous.Streams;
+        }
+    }
+
+    private static IEnumerable<JsonElement> ArrayProperty(JsonElement body, string name)
+    {
+        if (body.ValueKind != JsonValueKind.Object) yield break;
+        foreach (var property in body.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase) || property.Value.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var item in property.Value.EnumerateArray()) yield return item;
+        }
+    }
+
+    private static string? StringProperty(JsonElement element, string name)
+    {
+        if (element.ValueKind != JsonValueKind.Object) return null;
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.String)
+                return property.Value.GetString();
+        }
+        return null;
+    }
 
     // What the editor keeps in sync with: the world whenever it changes ("world"), the ONVIF ports and
     // streams on offer ("status") and where the PTZ heads point while they move ("ptz"). Each comes

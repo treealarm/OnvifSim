@@ -154,10 +154,12 @@ public class VideoPipelineTests
     {
         private readonly TaskCompletionSource _firstPublishEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _releaseFirstPublish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _finishSignaled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _subscribers;
         private int _publishes;
         private int _concurrentPublishes;
         private int _overlap;
+        private int _failNextFinish;
 
         public ProbePipeline(SceneState scene, IVideoFrameSource source)
             : base("dev", "Profile_1", StreamCodec.Jpeg, scene, source, TimeProvider.System, NullLogger.Instance)
@@ -165,10 +167,22 @@ public class VideoPipelineTests
         }
 
         public Task FirstPublishEntered => _firstPublishEntered.Task;
+        public Task FinishSignaled => _finishSignaled.Task;
         public int PublishCount => Volatile.Read(ref _publishes);
         public bool OverlapDetected => Volatile.Read(ref _overlap) != 0;
 
         public void ReleaseFirstPublish() => _releaseFirstPublish.TrySetResult();
+        public void FailNextFinish() => Interlocked.Exchange(ref _failNextFinish, 1);
+
+        protected override ValueTask OnLoopFinishedAsync()
+        {
+            if (Interlocked.Exchange(ref _failNextFinish, 0) == 1)
+            {
+                _finishSignaled.TrySetResult();
+                return ValueTask.FromException(new InvalidOperationException("cleanup failed"));
+            }
+            return ValueTask.CompletedTask;
+        }
 
         public void AddSubscriber()
         {
@@ -223,6 +237,27 @@ public class VideoPipelineTests
         Assert.False(pipeline.OverlapDetected);
 
         pipeline.ReleaseFirstPublish();
+        await WaitUntilAsync(() => pipeline.PublishCount >= 2, timeoutMs: 3000);
+        Assert.False(pipeline.OverlapDetected);
+        pipeline.RemoveSubscriber();
+    }
+
+    [Fact]
+    public async Task LoopCleanupFailure_StillReleasesRegistration_SoTheNextSubscriberStartsALoop()
+    {
+        var (_, scene) = CreateWorld();
+        var source = new FakeSource { Fps = 30 };
+        var pipeline = new ProbePipeline(scene, source);
+
+        pipeline.AddSubscriber();
+        await pipeline.FirstPublishEntered.WaitAsync(TimeSpan.FromSeconds(5));
+        pipeline.FailNextFinish();
+        pipeline.RemoveSubscriber();
+        pipeline.ReleaseFirstPublish();
+        await pipeline.FinishSignaled.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(100);
+
+        pipeline.AddSubscriber();
         await WaitUntilAsync(() => pipeline.PublishCount >= 2, timeoutMs: 3000);
         Assert.False(pipeline.OverlapDetected);
         pipeline.RemoveSubscriber();

@@ -122,7 +122,16 @@ public abstract class VideoStreamPipeline
         }
         finally
         {
-            await OnLoopFinishedAsync().ConfigureAwait(false);
+            try
+            {
+                await OnLoopFinishedAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // A failed cleanup must still release the loop registration, so a later subscriber
+                // can start a fresh loop instead of finding a pipeline that never stops.
+                Logger.LogError(ex, "Stream {Device}/{Stream}: cleanup failed", DeviceId, StreamToken);
+            }
         }
 
         lock (Gate)

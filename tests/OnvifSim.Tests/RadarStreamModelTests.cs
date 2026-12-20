@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using OnvifSim.Editor;
 using OnvifSim.World;
 
@@ -270,6 +272,85 @@ public class RadarStreamApiTests(SimFactory factory) : IClassFixture<SimFactory>
             await client.DeleteAsync($"/api/radars/{RadarId}");
         }
     }
+
+    [Fact]
+    public async Task PutWorld_PreservesAbsentStreamAndProfileFields_AndClearsOnExplicitNull()
+    {
+        using var client = factory.CreateClient();
+        try
+        {
+            var created = await client.PutAsync($"/api/radars/{RadarId}", JsonContent.Create(new
+            {
+                name = "Stream radar",
+                users = Array.Empty<object>(),
+                streams = new object[]
+                {
+                    new
+                    {
+                        token = "Profile_1", name = "Main JPEG", codec = "jpeg", path = $"{RadarId}/main",
+                        video = new { width = 640, height = 360, fps = 5, quality = 80, rotate = 0 },
+                    },
+                    new
+                    {
+                        token = "Profile_2", name = "H.264", codec = "h264", path = $"{RadarId}/h264",
+                        h264 = new { width = 640, height = 360, fps = 10, bitrateKbps = 512, govLength = 20 },
+                    },
+                },
+            }, options: WorldStore.Json));
+            Assert.Equal(HttpStatusCode.NoContent, created.StatusCode);
+
+            var stored = await GetRadarAsync(client);
+            stored.ProfileSettings = new Dictionary<string, RadarProfileModel>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Profile_2"] = new()
+                {
+                    Name = "Old second",
+                    Metadata = new RadarMetadataModel { Name = "Old metadata", Analytics = false },
+                },
+            };
+            var putSettings = await client.PutAsync($"/api/radars/{RadarId}", JsonContent.Create(stored, options: WorldStore.Json));
+            Assert.Equal(HttpStatusCode.NoContent, putSettings.StatusCode);
+
+            // A full-world save from an editor that does not know streams or profileSettings.
+            var oldRoot = JsonNode.Parse(await client.GetStringAsync("/api/world"))!.AsObject();
+            var oldRadar = RadarNode(oldRoot);
+            oldRadar.Remove("streams");
+            oldRadar.Remove("profileSettings");
+            var oldSave = await client.PutAsync("/api/world",
+                new StringContent(oldRoot.ToJsonString(), Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.NoContent, oldSave.StatusCode);
+
+            var preserved = await GetRadarAsync(client);
+            Assert.Equal(["Profile_1", "Profile_2"], preserved.Streams!.Select(s => s.Token));
+            Assert.Equal("Old second", preserved.ProfileSettings!["Profile_2"].Name);
+            Assert.Equal("Old metadata", preserved.ProfileSettings["Profile_2"].Metadata!.Name);
+
+            // An explicit null in a full-world save clears them back to the legacy stream.
+            var clearRoot = JsonNode.Parse(await client.GetStringAsync("/api/world"))!.AsObject();
+            var clearRadar = RadarNode(clearRoot);
+            clearRadar["streams"] = null;
+            clearRadar["profileSettings"] = null;
+            string clearText = clearRoot.ToJsonString();
+            Assert.Contains("\"streams\":null", clearText);
+            Assert.Contains("\"profileSettings\":null", clearText);
+            var cleared = await client.PutAsync("/api/world", new StringContent(clearText, Encoding.UTF8, "application/json"));
+            Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+
+            var after = await GetRadarAsync(client);
+            Assert.Null(after.Streams);
+            Assert.Null(after.ProfileSettings);
+            Assert.Single(RadarStreamsModel.Effective(after));
+        }
+        finally
+        {
+            await client.DeleteAsync($"/api/radars/{RadarId}");
+        }
+    }
+
+    private static JsonObject RadarNode(JsonObject world) =>
+        world["radars"]!.AsArray()
+            .Single(node => node!["id"]!.GetValue<string>() == RadarId)!
+            .AsObject();
 
     private static async Task<RadarModel> GetRadarAsync(HttpClient client)
     {

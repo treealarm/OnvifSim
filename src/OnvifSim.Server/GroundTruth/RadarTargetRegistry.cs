@@ -34,7 +34,11 @@ public sealed class RadarTargetRegistry
         store.Changed += OnWorldChanged;
         store.Switched += _ => ResetPeriod();
         store.Reset += ResetPeriod;
-        lock (_gate) SyncLocked(store.Current);
+        _store.ReadCurrent(world =>
+        {
+            lock (_gate) SyncLocked(world);
+            return true;
+        });
     }
 
     // The version current at this moment.

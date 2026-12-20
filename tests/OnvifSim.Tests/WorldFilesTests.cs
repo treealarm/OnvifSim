@@ -1,5 +1,6 @@
 using System.Text.Json;
 using OnvifSim.Geometry;
+using OnvifSim.Onvif.Services;
 using OnvifSim.World;
 
 namespace OnvifSim.Tests;
@@ -259,6 +260,40 @@ public class WorldFilesTests
 
         Assert.Equal("default", strict.ActiveName);
         Assert.NotEmpty(strict.Current.Cameras);
+    }
+
+    [Fact]
+    public void Startup_NormalizesTheLoadedWorld_ByDroppingRemovedProfileSettings()
+    {
+        using var dir = new TempDir();
+        var first = new WorldStore(dir.Path);
+        var world = first.Current;
+        world.Radars.Add(new RadarModel
+        {
+            Id = "radar1",
+            Streams =
+            [
+                new StreamModel
+                {
+                    Token = "Profile_1", Name = "Main", Codec = StreamCodec.Jpeg, Path = "radar1",
+                    Video = new VideoModel { Width = 640, Height = 360, Fps = 10, Quality = 70 },
+                },
+            ],
+            ProfileSettings = new Dictionary<string, RadarProfileModel>
+            {
+                ["Profile_2"] = new() { Name = "Removed profile" },
+            },
+        });
+        first.Replace(world);
+
+        var second = new WorldStore(dir.Path, loaded =>
+        {
+            foreach (var radar in loaded.Radars) RadarMedia.PruneProfileSettings(radar);
+        });
+
+        var radar = second.Current.Radars.Single(r => r.Id == "radar1");
+        Assert.NotNull(radar.Streams);
+        Assert.Null(radar.ProfileSettings);
     }
 
     [Fact]

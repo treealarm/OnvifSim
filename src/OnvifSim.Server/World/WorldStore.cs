@@ -273,7 +273,10 @@ public sealed class WorldStore
                      ?? FindWorldLocked("default")
                      ?? names.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).First();
         if (saved == null || !WorldNames.Same(chosen, saved)) WriteActiveMarker(chosen);
-        return new StartupWorld(chosen, LoadWorld(chosen));
+        var startupWorld = LoadWorld(chosen);
+        // A world opened from disk goes through the same validation (and normalization) as a switch.
+        _validate?.Invoke(startupWorld);
+        return new StartupWorld(chosen, startupWorld);
     }
 
     private WorldModel LoadWorld(string name)
