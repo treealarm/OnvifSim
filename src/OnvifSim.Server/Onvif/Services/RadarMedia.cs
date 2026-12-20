@@ -7,12 +7,11 @@ using OnvifSim.World;
 
 namespace OnvifSim.Onvif.Services;
 
-// The one fixed Media2 profile every radar exposes: Radar View, a synthetic top-down JPEG video
-// source at 1280x720, 10 fps (the parameters fixed by the M0 spike) with one metadata configuration
-// and one video analytics configuration. The video parameters stay constants; the Media2 Profile M
-// state a client may change (which configurations the profile has, the profile and metadata names,
-// the metadata analytics flag and event filter, and the single analytics module) lives in the radar
-// model and is read here.
+// Media2 and Profile M helpers for a virtual radar. Each stream is an ONVIF profile; the legacy
+// single stream keeps Profile_1, VideoEncoder_1, Metadata_1 and VideoAnalytics_1, and every other
+// stream derives its configuration tokens from its own profile token the same way. The old Profile M
+// fields on RadarModel are the settings of Profile_1; additional profiles keep their own
+// RadarProfileModel entries.
 public static partial class RadarMedia
 {
     public const string ProfileToken = RadarStreamsModel.DefaultToken;
@@ -46,35 +45,139 @@ public static partial class RadarMedia
     public static bool IsSupportedTopicDialect(string? dialect) =>
         dialect is DefaultEventTopicDialect or WsnConcreteDialect;
 
-    private static VideoModel Video => new() { Width = Width, Height = Height, Fps = Fps, Quality = Quality };
+    private static VideoModel DefaultVideo => new() { Width = Width, Height = Height, Fps = Fps, Quality = Quality };
+
+    // Profile_1 owns VideoEncoder_1 / Metadata_1 / VideoAnalytics_1; other profile tokens derive the
+    // same numbered configuration tokens.
+    private static string SuffixOf(string profileToken) =>
+        profileToken.StartsWith("Profile_", StringComparison.OrdinalIgnoreCase)
+            ? profileToken["Profile_".Length..]
+            : profileToken;
+
+    public static string EncoderTokenOf(StreamModel stream) => CameraStreamsModel.EncoderTokenOf(stream);
+
+    public static string MetadataTokenOf(StreamModel stream) => "Metadata_" + SuffixOf(stream.Token);
+
+    public static string AnalyticsTokenOf(StreamModel stream) => "VideoAnalytics_" + SuffixOf(stream.Token);
+
+    public static StreamModel? FindStreamByEncoderToken(RadarModel radar, string? token) =>
+        string.IsNullOrEmpty(token) ? null : RadarStreamsModel.Effective(radar).FirstOrDefault(stream =>
+            string.Equals(EncoderTokenOf(stream), token, StringComparison.OrdinalIgnoreCase));
+
+    public static StreamModel? FindStreamByMetadataToken(RadarModel radar, string? token) =>
+        string.IsNullOrEmpty(token) ? null : RadarStreamsModel.Effective(radar).FirstOrDefault(stream =>
+            string.Equals(MetadataTokenOf(stream), token, StringComparison.OrdinalIgnoreCase));
+
+    public static StreamModel? FindStreamByAnalyticsToken(RadarModel radar, string? token) =>
+        string.IsNullOrEmpty(token) ? null : RadarStreamsModel.Effective(radar).FirstOrDefault(stream =>
+            string.Equals(AnalyticsTokenOf(stream), token, StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsLegacyProfile(string? streamToken) =>
+        string.Equals(streamToken, RadarStreamsModel.DefaultToken, StringComparison.OrdinalIgnoreCase);
+
+    private static RadarProfileModel? StoredProfile(RadarModel radar, string streamToken) =>
+        radar.ProfileSettings?.FirstOrDefault(entry => string.Equals(entry.Key, streamToken, StringComparison.OrdinalIgnoreCase)).Value;
+
+    // The mutable Profile M settings of a profile. Profile_1 keeps using the legacy fields on the
+    // radar model; every other profile gets its own entry, seeded from its fallback values so a
+    // partial change preserves everything else.
+    public static RadarProfileModel EnsureProfileSettings(RadarModel radar, StreamModel stream)
+    {
+        radar.ProfileSettings ??= new Dictionary<string, RadarProfileModel>(StringComparer.OrdinalIgnoreCase);
+        if (StoredProfile(radar, stream.Token) is { } existing) return existing;
+        var created = new RadarProfileModel
+        {
+            Name = EffectiveProfileName(radar, stream.Token),
+            Configurations = [.. EffectiveConfigurations(radar, stream.Token)],
+            Metadata = CloneMetadata(EffectiveMetadata(radar, stream.Token)),
+            AnalyticsModuleName = EffectiveAnalyticsModuleName(radar, stream.Token),
+        };
+        radar.ProfileSettings[stream.Token] = created;
+        return created;
+    }
+
+    public static void SetProfileName(RadarModel radar, StreamModel stream, string name)
+    {
+        if (IsLegacyProfile(stream.Token)) radar.ProfileName = name;
+        else EnsureProfileSettings(radar, stream).Name = name;
+    }
+
+    public static void SetProfileConfigurations(RadarModel radar, StreamModel stream, List<string> configurations)
+    {
+        if (IsLegacyProfile(stream.Token)) radar.ProfileConfigurations = configurations;
+        else EnsureProfileSettings(radar, stream).Configurations = configurations;
+    }
+
+    public static void SetProfileMetadata(RadarModel radar, StreamModel stream, RadarMetadataModel metadata)
+    {
+        if (IsLegacyProfile(stream.Token)) radar.Metadata = metadata;
+        else EnsureProfileSettings(radar, stream).Metadata = metadata;
+    }
+
+    public static void SetAnalyticsModuleName(RadarModel radar, StreamModel stream, string? moduleName)
+    {
+        if (IsLegacyProfile(stream.Token)) radar.AnalyticsModuleName = moduleName;
+        else EnsureProfileSettings(radar, stream).AnalyticsModuleName = moduleName;
+    }
 
     public static string EffectiveProfileName(RadarModel radar) =>
-        string.IsNullOrEmpty(radar.ProfileName) ? ProfileName : radar.ProfileName;
+        EffectiveProfileName(radar, RadarStreamsModel.DefaultToken);
 
-    // The configurations the profile actually carries: all four unless the model narrows them.
+    public static string EffectiveProfileName(RadarModel radar, string streamToken)
+    {
+        var stream = RadarStreamsModel.Find(radar, streamToken);
+        string token = stream?.Token ?? streamToken;
+        string? stored = StoredProfile(radar, token)?.Name;
+        if (!string.IsNullOrEmpty(stored)) return stored!;
+        if (IsLegacyProfile(token) && !string.IsNullOrEmpty(radar.ProfileName)) return radar.ProfileName!;
+        if (!string.IsNullOrEmpty(stream?.Name)) return stream!.Name;
+        return ProfileName;
+    }
+
+    // The configurations the profile actually carries: all four unless its stored settings narrow them.
     public static IReadOnlyList<string> EffectiveConfigurations(RadarModel radar) =>
-        radar.ProfileConfigurations is null
+        EffectiveConfigurations(radar, RadarStreamsModel.DefaultToken);
+
+    public static IReadOnlyList<string> EffectiveConfigurations(RadarModel radar, string streamToken)
+    {
+        var stream = RadarStreamsModel.Find(radar, streamToken);
+        string token = stream?.Token ?? streamToken;
+        var stored = StoredProfile(radar, token)?.Configurations;
+        var configurations = stored ?? (IsLegacyProfile(token) ? radar.ProfileConfigurations : null);
+        return configurations is null
             ? ProfileConfigurationTypes
-            : ProfileConfigurationTypes.Where(radar.ProfileConfigurations.Contains).ToArray();
+            : ProfileConfigurationTypes.Where(configurations.Contains).ToArray();
+    }
 
     public static bool HasConfiguration(RadarModel radar, string type) =>
-        EffectiveConfigurations(radar).Contains(type, StringComparer.Ordinal);
+        HasConfiguration(radar, RadarStreamsModel.DefaultToken, type);
+
+    public static bool HasConfiguration(RadarModel radar, string streamToken, string type) =>
+        EffectiveConfigurations(radar, streamToken).Contains(type, StringComparer.Ordinal);
 
     // Whether the profile's configurations give the radar a video track: a source and an encoder.
-    public static bool SendsVideo(RadarModel radar) =>
-        HasConfiguration(radar, "VideoSource") && HasConfiguration(radar, "VideoEncoder");
+    public static bool SendsVideo(RadarModel radar) => SendsVideo(radar, RadarStreamsModel.DefaultToken);
+
+    public static bool SendsVideo(RadarModel radar, string streamToken) =>
+        HasConfiguration(radar, streamToken, "VideoSource") && HasConfiguration(radar, streamToken, "VideoEncoder");
 
     // Whether the metadata track carries ground-truth analytics: the profile needs both the metadata
     // and the analytics configuration, and the metadata configuration's analytics flag must be on.
-    public static bool SendsAnalytics(RadarModel radar) =>
-        HasConfiguration(radar, "Metadata") && HasConfiguration(radar, "Analytics") && EffectiveMetadata(radar).Analytics;
+    public static bool SendsAnalytics(RadarModel radar) => SendsAnalytics(radar, RadarStreamsModel.DefaultToken);
+
+    public static bool SendsAnalytics(RadarModel radar, string streamToken) =>
+        HasConfiguration(radar, streamToken, "Metadata") && HasConfiguration(radar, streamToken, "Analytics")
+        && EffectiveMetadata(radar, streamToken).Analytics;
 
     // Whether an event topic passes the metadata configuration's Events filter: Events absent means
     // no events, Events without a topic expression means every event.
-    public static bool AcceptsEvent(RadarModel radar, string topic)
+    public static bool AcceptsEvent(RadarModel radar, string topic) =>
+        AcceptsEvent(radar, RadarStreamsModel.DefaultToken, topic);
+
+    public static bool AcceptsEvent(RadarModel radar, string streamToken, string topic)
     {
-        if (!HasConfiguration(radar, "Metadata")) return false;
-        var metadata = EffectiveMetadata(radar);
+        if (!HasConfiguration(radar, streamToken, "Metadata")) return false;
+        var metadata = EffectiveMetadata(radar, streamToken);
         if (!metadata.EventStreamingEnabled) return false;
         if (metadata.EventTopicExpressions is not { Count: > 0 }) return true;
         return EventTopicFilter(metadata)(topic);
@@ -102,7 +205,34 @@ public static partial class RadarMedia
     }
 
     public static RadarMetadataModel EffectiveMetadata(RadarModel radar) =>
-        radar.Metadata ?? new RadarMetadataModel { Name = DefaultMetadataName, Analytics = true };
+        EffectiveMetadata(radar, RadarStreamsModel.DefaultToken);
+
+    public static RadarMetadataModel EffectiveMetadata(RadarModel radar, string streamToken)
+    {
+        var stream = RadarStreamsModel.Find(radar, streamToken);
+        string token = stream?.Token ?? streamToken;
+        if (StoredProfile(radar, token)?.Metadata is { } stored) return stored;
+        if (IsLegacyProfile(token) && radar.Metadata is { } legacy) return legacy;
+        return new RadarMetadataModel { Name = DefaultMetadataName, Analytics = true };
+    }
+
+    public static string? EffectiveAnalyticsModuleName(RadarModel radar, string streamToken)
+    {
+        var stream = RadarStreamsModel.Find(radar, streamToken);
+        string token = stream?.Token ?? streamToken;
+        if (StoredProfile(radar, token) is { } stored) return stored.AnalyticsModuleName;
+        return IsLegacyProfile(token) ? radar.AnalyticsModuleName : null;
+    }
+
+    private static RadarMetadataModel CloneMetadata(RadarMetadataModel metadata) => new()
+    {
+        Name = metadata.Name,
+        Analytics = metadata.Analytics,
+        EventStreamingEnabled = metadata.EventStreamingEnabled,
+        EventTopicExpressions = metadata.EventTopicExpressions is null ? null : [.. metadata.EventTopicExpressions],
+        EventTopicDialect = metadata.EventTopicDialect,
+        EventTopicNamespaces = metadata.EventTopicNamespaces is null ? null : new Dictionary<string, string>(metadata.EventTopicNamespaces),
+    };
 
     public static VideoSource VideoSource() => new()
     {
@@ -110,6 +240,20 @@ public static partial class RadarMedia
         Framerate = Fps,
         Resolution = new VideoResolution { Width = Width, Height = Height },
     };
+
+    public static VideoSource VideoSource(RadarModel radar, bool hasH264)
+    {
+        var stream = RadarStreamsModel.VisibleStreams(radar, hasH264).FirstOrDefault();
+        if (stream == null) return VideoSource();
+        var (width, height) = RadarStreamsModel.ResolutionOf(stream);
+        int fps = stream.Codec == StreamCodec.H264 ? RadarStreamsModel.H264Of(stream).Fps : RadarStreamsModel.VideoOf(stream).Fps;
+        return new VideoSource
+        {
+            token = VideoSourceToken,
+            Framerate = fps,
+            Resolution = new VideoResolution { Width = width, Height = height },
+        };
+    }
 
     public static VideoSourceConfiguration VideoSourceConfiguration(bool inProfile = true) => new()
     {
@@ -120,39 +264,49 @@ public static partial class RadarMedia
         Bounds = new IntRectangle { x = 0, y = 0, width = Width, height = Height },
     };
 
-    public static VideoEncoder2Configuration VideoEncoderConfiguration(bool inProfile = true) => new()
+    public static VideoSourceConfiguration VideoSourceConfiguration(RadarModel radar, bool hasH264, bool inProfile = true)
     {
-        token = VideoEncoderToken,
-        Name = "VideoEncoder",
-        UseCount = inProfile ? 1 : 0,
-        Encoding = "JPEG",
-        Resolution = new VideoResolution2 { Width = Width, Height = Height },
-        Quality = Quality,
-        RateControl = new VideoRateControl2
+        var streams = RadarStreamsModel.VisibleStreams(radar, hasH264);
+        if (streams.Count == 0) return VideoSourceConfiguration(inProfile);
+        int width = 0, height = 0;
+        foreach (var stream in streams)
         {
-            FrameRateLimit = Fps,
-            BitrateLimit = CameraMedia.EstimatedBitrateKbps(Video),
-            ConstantBitRate = false, ConstantBitRateSpecified = true,
-        },
-        Multicast = CameraMedia.NoMulticast(),
-    };
-
-    public static VideoEncoder2ConfigurationOptions VideoEncoderConfigurationOptions() => new()
-    {
-        Encoding = "JPEG",
-        QualityRange = new FloatRange { Min = CameraMedia.MinQuality, Max = CameraMedia.MaxQuality },
-        ResolutionsAvailable = [new VideoResolution2 { Width = Width, Height = Height }],
-        BitrateRange = new IntRange
+            var (w, h) = RadarStreamsModel.ResolutionOf(stream);
+            width = Math.Max(width, w);
+            height = Math.Max(height, h);
+        }
+        return new VideoSourceConfiguration
         {
-            Min = CameraMedia.MinBitrateKbps,
-            Max = CameraMedia.EstimatedBitrateKbps(Video),
-        },
-        FrameRatesSupported = [Fps],
-    };
+            token = VideoSourceConfigurationToken,
+            Name = "Radar View Source",
+            UseCount = inProfile ? streams.Count : 0,
+            SourceToken = VideoSourceToken,
+            Bounds = new IntRectangle { x = 0, y = 0, width = width, height = height },
+        };
+    }
 
-    public static MetadataConfiguration MetadataConfiguration(RadarModel radar)
+    public static VideoEncoder2Configuration VideoEncoderConfiguration(RadarModel radar, StreamModel stream)
     {
-        var metadata = EffectiveMetadata(radar);
+        var video = stream.Codec == StreamCodec.Jpeg ? RadarStreamsModel.VideoOf(stream) : null;
+        var h264 = stream.Codec == StreamCodec.H264 ? RadarStreamsModel.H264Of(stream) : null;
+        return Media2Config.EncoderConfiguration(stream, video, h264);
+    }
+
+    public static VideoEncoder2ConfigurationOptions VideoEncoderConfigurationOptions(RadarModel radar, StreamModel stream, bool currentResolutionFirst = true)
+    {
+        var video = stream.Codec == StreamCodec.Jpeg ? RadarStreamsModel.VideoOf(stream) : null;
+        var h264 = stream.Codec == StreamCodec.H264 ? RadarStreamsModel.H264Of(stream) : null;
+        return Media2Config.Options(stream, video, h264, currentResolutionFirst);
+    }
+
+    public static MetadataConfiguration MetadataConfiguration(RadarModel radar) =>
+        MetadataConfiguration(radar, RadarStreamsModel.DefaultToken);
+
+    public static MetadataConfiguration MetadataConfiguration(RadarModel radar, string streamToken)
+    {
+        var stream = RadarStreamsModel.Find(radar, streamToken);
+        string token = stream?.Token ?? streamToken;
+        var metadata = EffectiveMetadata(radar, token);
         EventSubscription? events = null;
         if (metadata.EventStreamingEnabled)
         {
@@ -170,11 +324,12 @@ public static partial class RadarMedia
             }
             events = new EventSubscription { Filter = filter };
         }
+        string metadataToken = stream == null ? MetadataConfigurationToken : MetadataTokenOf(stream);
         return new MetadataConfiguration
         {
-            token = MetadataConfigurationToken,
+            token = metadataToken,
             Name = string.IsNullOrEmpty(metadata.Name) ? DefaultMetadataName : metadata.Name,
-            UseCount = HasConfiguration(radar, "Metadata") ? 1 : 0,
+            UseCount = HasConfiguration(radar, token, "Metadata") ? 1 : 0,
             Analytics = metadata.Analytics, AnalyticsSpecified = true,
             Events = events,
             // No PTZ status: a radar has no head.
@@ -186,16 +341,21 @@ public static partial class RadarMedia
 
     public static MetadataConfigurationOptions MetadataConfigurationOptions() => CameraMedia.MetadataConfigurationOptions(hasPtz: false);
 
-    public static VideoAnalyticsConfiguration AnalyticsConfiguration(RadarModel radar)
+    public static VideoAnalyticsConfiguration AnalyticsConfiguration(RadarModel radar) =>
+        AnalyticsConfiguration(radar, RadarStreamsModel.DefaultToken);
+
+    public static VideoAnalyticsConfiguration AnalyticsConfiguration(RadarModel radar, string streamToken)
     {
+        var stream = RadarStreamsModel.Find(radar, streamToken);
+        string token = stream?.Token ?? streamToken;
         var modules = new List<Config>();
-        if (!string.IsNullOrEmpty(radar.AnalyticsModuleName))
-            modules.Add(ModuleConfig(radar.AnalyticsModuleName));
+        if (EffectiveAnalyticsModuleName(radar, token) is { Length: > 0 } moduleName)
+            modules.Add(ModuleConfig(moduleName));
         return new VideoAnalyticsConfiguration
         {
-            token = AnalyticsConfigurationToken,
+            token = stream == null ? AnalyticsConfigurationToken : AnalyticsTokenOf(stream),
             Name = "GroundTruth",
-            UseCount = HasConfiguration(radar, "Analytics") ? 1 : 0,
+            UseCount = HasConfiguration(radar, token, "Analytics") ? 1 : 0,
             AnalyticsEngineConfiguration = new AnalyticsEngineConfiguration { AnalyticsModule = [.. modules] },
             RuleEngineConfiguration = new RuleEngineConfiguration { Rule = [] },
         };
@@ -232,49 +392,36 @@ public static partial class RadarMedia
             throw new OnvifFault(true, ["InvalidArgVal", "InvalidModule"], $"Analytics module '{module}' takes no parameters.");
     }
 
-    public static void CheckProfile(string? token)
-    {
-        if (!string.IsNullOrEmpty(token) && token != ProfileToken) throw OnvifFault.NoProfile(token);
-    }
-
     public static void CheckVideoSourceConfiguration(string? token)
     {
         if (!string.IsNullOrEmpty(token) && token != VideoSourceConfigurationToken) throw OnvifFault.NoConfig(token);
     }
 
-    public static void CheckEncoderConfiguration(string? token)
-    {
-        if (!string.IsNullOrEmpty(token) && token != VideoEncoderToken) throw OnvifFault.NoConfig(token);
-    }
-
-    public static void CheckMetadataConfiguration(string? token)
-    {
-        if (!string.IsNullOrEmpty(token) && token != MetadataConfigurationToken) throw OnvifFault.NoConfig(token);
-    }
-
-    public static void CheckAnalyticsConfiguration(string? token)
-    {
-        if (!string.IsNullOrEmpty(token) && token != AnalyticsConfigurationToken) throw OnvifFault.NoConfig(token);
-    }
-
-    // The configuration token of a Media2 configuration type, or null when the radar has no such type.
-    public static string? ConfigurationTokenOf(string? type) => type switch
+    // The configuration token of a Media2 configuration type on one profile stream, or null for an
+    // unknown type.
+    public static string? ConfigurationTokenOf(StreamModel stream, string? type) => type switch
     {
         "VideoSource" => VideoSourceConfigurationToken,
-        "VideoEncoder" => VideoEncoderToken,
-        "Analytics" => AnalyticsConfigurationToken,
-        "Metadata" => MetadataConfigurationToken,
+        "VideoEncoder" => EncoderTokenOf(stream),
+        "Analytics" => AnalyticsTokenOf(stream),
+        "Metadata" => MetadataTokenOf(stream),
         _ => null,
     };
 
-    // SetMetadataConfiguration: the radar's metadata configuration keeps its fixed parts and stores
-    // the name, the analytics flag, whether events are streamed and the single event topic filter it
-    // was given. The read-modify-write happens inside one WorldStore.Update; true when the stored
-    // settings actually changed (and ConfigurationChanged belongs to be published).
+    // The configuration types of the radar device as a whole, for GetServiceCapabilities.
+    public static string[] SupportedConfigurationTypes() => [.. ProfileConfigurationTypes];
+
+    // SetMetadataConfiguration for the profile that owns the metadata configuration token. The
+    // configuration keeps its fixed parts and stores the name, analytics flag, event streaming flag
+    // and topic filter. The read-modify-write happens inside one WorldStore.Update; true when the
+    // effective settings actually changed (and ConfigurationChanged belongs to be published).
     public static bool ApplyMetadataSettings(OnvifRequestContext context, MetadataConfiguration? configuration)
     {
         if (configuration == null) throw OnvifFault.InvalidArgValue("The request has no configuration.");
-        if (configuration.token != MetadataConfigurationToken) throw OnvifFault.NoConfig(configuration.token ?? "");
+        var radar = context.CurrentRadar;
+        var stream = FindStreamByMetadataToken(radar, configuration.token);
+        if (stream == null || !RadarStreamsModel.IsVisible(stream, context.HasH264))
+            throw OnvifFault.NoConfig(configuration.token ?? "");
         if (configuration.PTZStatus is { } filter && (filter.Status || filter.Position))
             throw OnvifFault.ConfigModify("A radar has no PTZ status to stream.");
         string? requestedName = configuration.Name is { Length: > 0 } requested ? requested : null;
@@ -285,8 +432,10 @@ public static partial class RadarMedia
         bool changed = false;
         context.Store.Update(world =>
         {
-            var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
-            var current = EffectiveMetadata(radar);
+            var currentRadar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
+            var targetStream = RadarStreamsModel.Find(currentRadar, stream.Token)
+                               ?? throw OnvifFault.NoConfig(configuration.token ?? "");
+            var current = EffectiveMetadata(currentRadar, targetStream.Token);
             var stored = new RadarMetadataModel
             {
                 Name = requestedName ?? current.Name,
@@ -301,7 +450,7 @@ public static partial class RadarMedia
                       || !SameExpressions(current.EventTopicExpressions, stored.EventTopicExpressions)
                       || current.EventTopicDialect != stored.EventTopicDialect
                       || !SameNamespaces(current.EventTopicNamespaces, stored.EventTopicNamespaces);
-            radar.Metadata = stored;
+            SetProfileMetadata(currentRadar, targetStream, stored);
         });
         return changed;
     }

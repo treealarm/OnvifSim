@@ -220,70 +220,12 @@ public static class CameraMedia
 
     // SetVideoEncoderConfiguration of a JPEG stream, either Media version. Out-of-range values are
     // refused with ConfigModify, as the options told the client what is allowed.
-    public static void ApplyJpegSettings(OnvifRequestContext context, StreamModel stream, string encoding, int width, int height, float frameRate, float quality)
-    {
-        CheckEncoding(encoding, "JPEG", EncoderTokenOf(stream));
-        var current = VideoOf(context.Camera, stream);
-        CheckResolution(width, height, Resolutions(current.Width, current.Height));
-        int fps = CheckedFrameRate(frameRate);
-        int jpegQuality = (int)MathF.Round(quality);
-        if (jpegQuality is < MinQuality or > MaxQuality)
-            throw OnvifFault.ConfigModify($"Quality {quality} is outside {MinQuality}..{MaxQuality}.");
-
-        context.Store.Update(world =>
-        {
-            var camera = world.Cameras.Single(c => c.Id == context.Camera.Id);
-            var target = CameraStreamsModel.Find(camera, stream.Token) ?? throw OnvifFault.NoConfig(EncoderTokenOf(stream));
-            // A legacy stream's Video is the camera's own, so this writes where it always did.
-            var video = target.Video ??= new VideoModel { Rotate = camera.Video.Rotate };
-            (video.Width, video.Height, video.Fps, video.Quality) = (width, height, fps, jpegQuality);
-        });
-    }
+    public static void ApplyJpegSettings(OnvifRequestContext context, StreamModel stream, string encoding, int width, int height, float frameRate, float quality) =>
+        MediaSettings.ApplyJpegSettings(context, stream, encoding, width, height, frameRate, quality);
 
     // SetVideoEncoderConfiguration of an H.264 stream; a running stream picks the change up by
     // restarting its encoder. Absent bitrate or GOV length keep their current values.
-    public static void ApplyH264Settings(OnvifRequestContext context, StreamModel stream, string encoding, int width, int height, float frameRate, int? bitrateKbps, int? govLength)
-    {
-        CheckEncoding(encoding, "H264", EncoderTokenOf(stream));
-        var current = H264Of(context.Camera, stream);
-        CheckResolution(width, height, Resolutions(current.Width, current.Height));
-        int fps = CheckedFrameRate(frameRate);
-        int bitrate = bitrateKbps ?? current.BitrateKbps;
-        if (bitrate is < MinBitrateKbps or > MaxBitrateKbps)
-            throw OnvifFault.ConfigModify($"Bitrate {bitrate} kbit/s is outside {MinBitrateKbps}..{MaxBitrateKbps}.");
-        int gov = govLength ?? current.GovLength;
-        if (gov is < MinGovLength or > MaxGovLength)
-            throw OnvifFault.ConfigModify($"GOV length {gov} is outside {MinGovLength}..{MaxGovLength}.");
+    public static void ApplyH264Settings(OnvifRequestContext context, StreamModel stream, string encoding, int width, int height, float frameRate, int? bitrateKbps, int? govLength) =>
+        MediaSettings.ApplyH264Settings(context, stream, encoding, width, height, frameRate, bitrateKbps, govLength);
 
-        var updated = new H264Model { Width = width, Height = height, Fps = fps, BitrateKbps = bitrate, GovLength = gov };
-        context.Store.Update(world =>
-        {
-            var camera = world.Cameras.Single(c => c.Id == context.Camera.Id);
-            if (camera.Streams == null) camera.H264 = updated;
-            else
-            {
-                var target = CameraStreamsModel.Find(camera, stream.Token) ?? throw OnvifFault.NoConfig(EncoderTokenOf(stream));
-                target.H264 = updated;
-            }
-        });
-    }
-
-    private static void CheckEncoding(string encoding, string expected, string token)
-    {
-        if (!encoding.Equals(expected, StringComparison.OrdinalIgnoreCase))
-            throw OnvifFault.ConfigModify($"{token} encodes {expected}, not {encoding}.");
-    }
-
-    private static void CheckResolution(int width, int height, IReadOnlyList<(int Width, int Height)> offered)
-    {
-        if (!offered.Contains((width, height))) throw OnvifFault.ConfigModify($"Resolution {width}x{height} is not offered.");
-    }
-
-    private static int CheckedFrameRate(float frameRate)
-    {
-        int fps = (int)MathF.Round(frameRate);
-        return fps is >= MinFrameRate and <= MaxFrameRate
-            ? fps
-            : throw OnvifFault.ConfigModify($"Frame rate {frameRate} is outside {MinFrameRate}..{MaxFrameRate}.");
-    }
 }

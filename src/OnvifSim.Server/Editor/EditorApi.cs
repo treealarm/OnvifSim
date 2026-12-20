@@ -281,6 +281,9 @@ public static class EditorApi
                 // An editor too old to know about streams leaves the field out; it must not erase
                 // them. An explicit null clears the list back to the legacy stream.
                 if (stored?.Streams != null && !HasProperty(body, "streams")) radar.Streams = stored.Streams;
+                // Profile M settings of additional profiles are new too; an old editor must not erase them.
+                if (stored?.ProfileSettings != null && !HasProperty(body, "profileSettings"))
+                    radar.ProfileSettings = stored.ProfileSettings;
                 Upsert(world.Radars, radar, r => SameId(r.Id, id));
             });
         });

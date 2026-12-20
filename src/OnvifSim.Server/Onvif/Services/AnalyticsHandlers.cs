@@ -2,6 +2,7 @@ using System.Xml;
 using OnvifSim.Onvif.Events;
 using OnvifSim.Onvif.Wsdl;
 using OnvifSim.Onvif.Soap;
+using OnvifSim.World;
 using AnalyticsContract = OnvifSim.Onvif.Wsdl.Analytics;
 
 namespace OnvifSim.Onvif.Services;
@@ -49,7 +50,7 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
     public AnalyticsContract.GetSupportedAnalyticsModulesResponse GetSupportedAnalyticsModules(
         AnalyticsContract.GetSupportedAnalyticsModulesRequest request)
     {
-        RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
+        ResolveStream(request.ConfigurationToken);
         return new AnalyticsContract.GetSupportedAnalyticsModulesResponse
         {
             SupportedAnalyticsModules = RadarMedia.SupportedAnalyticsModules(),
@@ -58,26 +59,28 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
 
     public AnalyticsContract.GetAnalyticsModulesResponse GetAnalyticsModules(AnalyticsContract.GetAnalyticsModulesRequest request)
     {
-        RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
+        var stream = ResolveStream(request.ConfigurationToken);
         var radar = context.CurrentRadar;
+        string? module = RadarMedia.EffectiveAnalyticsModuleName(radar, stream.Token);
         return new AnalyticsContract.GetAnalyticsModulesResponse
         {
-            AnalyticsModule = string.IsNullOrEmpty(radar.AnalyticsModuleName)
+            AnalyticsModule = string.IsNullOrEmpty(module)
                 ? []
-                : [RadarMedia.ModuleConfig(radar.AnalyticsModuleName)],
+                : [RadarMedia.ModuleConfig(module)],
         };
     }
 
     public AnalyticsContract.CreateAnalyticsModulesResponse CreateAnalyticsModules(AnalyticsContract.CreateAnalyticsModulesRequest request)
     {
-        RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
+        var stream = ResolveStream(request.ConfigurationToken);
         var modules = request.AnalyticsModule ?? [];
         if (modules.Length > 1) throw OnvifFault.TooManyModules(1);
         bool changed = false;
         context.Store.Update(world =>
         {
             var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
-            var current = radar.AnalyticsModuleName;
+            var targetStream = RadarStreamsModel.Find(radar, stream.Token) ?? stream;
+            var current = RadarMedia.EffectiveAnalyticsModuleName(radar, targetStream.Token);
             string? added = null;
             foreach (var module in modules)
             {
@@ -91,17 +94,17 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
                 added = name;
             }
             if (added == null) return;
-            radar.AnalyticsModuleName = added;
+            RadarMedia.SetAnalyticsModuleName(radar, targetStream, added);
             changed = true;
         });
-        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
+        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsTokenOf(stream), "Analytics");
         return new AnalyticsContract.CreateAnalyticsModulesResponse();
     }
 
     public AnalyticsContract.ModifyAnalyticsModulesResponse ModifyAnalyticsModules(AnalyticsContract.ModifyAnalyticsModulesRequest request)
     {
-        RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
-        var current = context.CurrentRadar.AnalyticsModuleName;
+        var stream = ResolveStream(request.ConfigurationToken);
+        var current = RadarMedia.EffectiveAnalyticsModuleName(context.CurrentRadar, stream.Token);
         foreach (var module in request.AnalyticsModule ?? [])
         {
             if (module == null) continue;
@@ -118,39 +121,42 @@ public sealed class AnalyticsHandlers(OnvifRequestContext context)
 
     public AnalyticsContract.DeleteAnalyticsModulesResponse DeleteAnalyticsModules(AnalyticsContract.DeleteAnalyticsModulesRequest request)
     {
-        RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
+        var stream = ResolveStream(request.ConfigurationToken);
         var names = request.AnalyticsModuleName ?? [];
         if (names.Length == 0) return new AnalyticsContract.DeleteAnalyticsModulesResponse();
         bool changed = false;
         context.Store.Update(world =>
         {
             var radar = world.Radars.Single(r => string.Equals(r.Id, context.Device.Id, StringComparison.OrdinalIgnoreCase));
-            var current = radar.AnalyticsModuleName;
+            var targetStream = RadarStreamsModel.Find(radar, stream.Token) ?? stream;
+            var current = RadarMedia.EffectiveAnalyticsModuleName(radar, targetStream.Token);
             foreach (var name in names)
             {
                 if (string.IsNullOrEmpty(current) || !string.Equals(current, name, StringComparison.Ordinal))
                     throw OnvifFault.NameNotExistent(name ?? "");
             }
-            radar.AnalyticsModuleName = null;
+            RadarMedia.SetAnalyticsModuleName(radar, targetStream, null);
             changed = true;
         });
-        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsConfigurationToken, "Analytics");
+        if (changed) MediaEvents.PublishConfigurationChanged(context, RadarMedia.AnalyticsTokenOf(stream), "Analytics");
         return new AnalyticsContract.DeleteAnalyticsModulesResponse();
     }
 
     public AnalyticsContract.GetAnalyticsModuleOptionsResponse GetAnalyticsModuleOptions(
         AnalyticsContract.GetAnalyticsModuleOptionsRequest request)
     {
-        RadarMedia.CheckAnalyticsConfiguration(request.ConfigurationToken);
+        ResolveStream(request.ConfigurationToken);
         if (request.Type != null && request.Type != GroundTruthType)
             throw OnvifFault.TypeNotExistent(request.Type.ToString());
         return new AnalyticsContract.GetAnalyticsModuleOptionsResponse { Options = [] };
     }
 
-    private void Update(string? moduleName)
+    private StreamModel ResolveStream(string? configurationToken)
     {
-        var radarId = context.Radar.Id;
-        context.Store.Update(world => world.Radars.Single(r => r.Id == radarId).AnalyticsModuleName = moduleName);
+        var stream = RadarMedia.FindStreamByAnalyticsToken(context.CurrentRadar, configurationToken);
+        if (stream == null || !RadarStreamsModel.IsVisible(stream, context.HasH264))
+            throw OnvifFault.NoConfig(configurationToken ?? "");
+        return stream;
     }
 
     private static string CheckModuleName(string? name)

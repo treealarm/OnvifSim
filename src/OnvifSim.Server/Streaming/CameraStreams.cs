@@ -49,8 +49,8 @@ public sealed class CameraStreams(
             // The profile's configuration set decides the stream: no VideoEncoder means no video track,
             // no Metadata means no metadata track.
             var tracks = new List<RtspTrack>();
-            if (RadarMedia.SendsVideo(radar)) tracks.Add(RadarVideoTrack(radar, radarStream));
-            if (RadarMedia.HasConfiguration(radar, "Metadata")) tracks.Add(RadarMetadataTrack(radar.Id, radarStream.Token));
+            if (RadarMedia.SendsVideo(radar, radarStream.Token)) tracks.Add(RadarVideoTrack(radar, radarStream));
+            if (RadarMedia.HasConfiguration(radar, radarStream.Token, "Metadata")) tracks.Add(RadarMetadataTrack(radar.Id, radarStream.Token));
             return tracks.Count == 0 ? null : new RtspMedia(DisplayName(radar), tracks);
         }
         var camera = resolved.Camera!;
@@ -255,8 +255,8 @@ public sealed class CameraStreams(
                     sendGate.Release();
                 }
             }
-            var frames = SendRadarFramesAsync(radarId, subscription.Frames, SendDocumentAsync, linked.Token);
-            var notifications = SendRadarEventsAsync(radarId, events.Reader, SendDocumentAsync, linked.Token);
+            var frames = SendRadarFramesAsync(radarId, streamToken, subscription.Frames, SendDocumentAsync, linked.Token);
+            var notifications = SendRadarEventsAsync(radarId, streamToken, events.Reader, SendDocumentAsync, linked.Token);
             await Task.WhenAny(frames, notifications);
             linked.Cancel();
             try
@@ -269,7 +269,7 @@ public sealed class CameraStreams(
         }
     }
 
-    private async Task SendRadarFramesAsync(string radarId, RadarFrameQueue frames,
+    private async Task SendRadarFramesAsync(string radarId, string streamToken, RadarFrameQueue frames,
         Func<byte[], long, CancellationToken, Task> send, CancellationToken cancellationToken)
     {
         RadarFrame? previous = null;
@@ -280,7 +280,7 @@ public sealed class CameraStreams(
             // A client may remove the Metadata/Analytics configurations or switch the metadata
             // configuration's analytics flag off over Media2; the track sends no ground truth while
             // analytics is off and resumes with the next full document.
-            if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.SendsAnalytics(radar))
+            if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.SendsAnalytics(radar, streamToken))
             {
                 previous = null;
                 continue;
@@ -295,12 +295,12 @@ public sealed class CameraStreams(
         }
     }
 
-    private async Task SendRadarEventsAsync(string radarId, ChannelReader<RadarEvent> notifications,
+    private async Task SendRadarEventsAsync(string radarId, string streamToken, ChannelReader<RadarEvent> notifications,
         Func<byte[], long, CancellationToken, Task> send, CancellationToken cancellationToken)
     {
         await foreach (var notification in notifications.ReadAllAsync(cancellationToken))
         {
-            if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.AcceptsEvent(radar, notification.Topic)) continue;
+            if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.AcceptsEvent(radar, streamToken, notification.Topic)) continue;
             var document = MetadataDocument.WriteRadarEvents([notification.Notification]);
             await send(document, Stopwatch.GetTimestamp(), cancellationToken);
         }

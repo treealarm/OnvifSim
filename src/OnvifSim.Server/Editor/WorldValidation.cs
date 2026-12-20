@@ -365,6 +365,65 @@ public static partial class WorldValidation
         }
         if (radar.AnalyticsModuleName is { } module)
             Require(module.Length is >= 1 and <= 64, $"Radar {id}: analytics module name must be 1..64 characters.");
+        if (radar.ProfileSettings is { } profiles)
+        {
+            foreach (var (token, profile) in profiles)
+            {
+                Require(StreamTokenPattern().IsMatch(token),
+                    $"Radar {id}: profile settings token '{token}' must look like Profile_1.");
+                if (profile == null) continue;
+                Require(profile.Name is null or { Length: >= 1 and <= 64 },
+                    $"Radar {id}, profile {token}: the name must be 1..64 characters.");
+                if (profile.Configurations is { } configurations)
+                {
+                    foreach (var type in configurations)
+                        Require(RadarMedia.ProfileConfigurationTypes.Contains(type, StringComparer.Ordinal),
+                            $"Radar {id}, profile {token}: unknown profile configuration type '{type}'.");
+                    RequireUnique(configurations, $"Radar {id}, profile {token}: profile configuration");
+                }
+                if (profile.AnalyticsModuleName is { } profileModule)
+                    Require(profileModule.Length is >= 1 and <= 64,
+                        $"Radar {id}, profile {token}: analytics module name must be 1..64 characters.");
+                if (profile.Metadata is { } profileMetadata)
+                    CheckRadarMetadata(id, token, profileMetadata);
+            }
+        }
+    }
+
+    private static void CheckRadarMetadata(string radarId, string profile, RadarMetadataModel metadata)
+    {
+        string where = $"Radar {radarId}, profile {profile}";
+        Require(metadata.Name is { Length: >= 1 and <= 64 }, $"{where}: metadata configuration name must be 1..64 characters.");
+        if (metadata.EventTopicExpressions is { } expressions)
+        {
+            Require(expressions.Count is > 0 and <= MaxEventTopicExpressions,
+                $"{where}: the event filter holds 1..{MaxEventTopicExpressions} topic expressions.");
+            foreach (var expression in expressions)
+                Require(!string.IsNullOrWhiteSpace(expression) && expression.Length <= MaxEventTopicExpressionLength,
+                    $"{where}: every event topic expression must be 1..{MaxEventTopicExpressionLength} characters.");
+            Require(metadata.EventTopicDialect is { Length: > 0 and <= MaxEventTopicDialectLength }
+                    && !string.IsNullOrWhiteSpace(metadata.EventTopicDialect),
+                $"{where}: the event topic dialect must be 1..{MaxEventTopicDialectLength} characters.");
+            Require(RadarMedia.IsSupportedTopicDialect(metadata.EventTopicDialect),
+                $"{where}: event topic dialect '{metadata.EventTopicDialect}' is not supported.");
+        }
+        else
+        {
+            Require(metadata.EventTopicDialect is null or { Length: <= MaxEventTopicDialectLength },
+                $"{where}: the event topic dialect must be at most {MaxEventTopicDialectLength} characters.");
+        }
+        if (metadata.EventTopicNamespaces is { } namespaces)
+        {
+            Require(namespaces.Count is > 0 and <= MaxEventTopicNamespaces,
+                $"{where}: the event filter declares 1..{MaxEventTopicNamespaces} namespace prefixes.");
+            foreach (var (prefix, uri) in namespaces)
+            {
+                Require(NamespacePrefixPattern().IsMatch(prefix),
+                    $"{where}: event topic namespace prefix '{prefix}' is not an XML prefix.");
+                Require(uri.Length is >= 1 and <= 256 && Uri.TryCreate(uri, UriKind.Absolute, out _),
+                    $"{where}: event topic namespace '{uri}' must be an absolute URI of at most 256 characters.");
+            }
+        }
     }
 
     // Configurable scopes are RFC 3986 URIs; fixed scopes are computed in DeviceIdentity and never

@@ -362,6 +362,25 @@ public sealed class RadarModel
     // means the analytics configuration has no module.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AnalyticsModuleName { get; set; }
+    // Profile M settings of additional profiles, keyed by the profile (stream) token. The fields
+    // above stay the settings of the first legacy profile Profile_1; each entry here overrides the
+    // defaults for its profile and survives an update from an editor that does not know it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, RadarProfileModel>? ProfileSettings { get; set; }
+}
+
+// One non-first radar profile's Profile M state: the parts a Media2/Profile M client may change.
+// Null fields fall back to the profile's defaults.
+public sealed class RadarProfileModel
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Configurations { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RadarMetadataModel? Metadata { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AnalyticsModuleName { get; set; }
 }
 
 // The radar's metadata configuration as changed over ONVIF: its name, whether the metadata track
