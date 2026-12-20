@@ -1823,7 +1823,7 @@
   "aircraft": [
     {
       "id": "drone-1",
-      "kind": "quadcopter",
+      "kind": "fixedWing",
       "route": [
         {
           "x": -30,
@@ -1846,12 +1846,12 @@
           "z": -80
         }
       ],
-      "speed": 7,
+      "speed": 25,
       "return": "loop",
-      "width": 1.5,
-      "height": 0.6,
-      "length": 1.8,
-      "color": "#464a52",
+      "width": 11,
+      "height": 3,
+      "length": 8,
+      "color": "#e8ebf0",
       "detectable": true
     },
     {
@@ -1870,7 +1870,7 @@
         },
         {
           "x": -85,
-          "y": 42,
+          "y": 30,
           "z": -15
         },
         {

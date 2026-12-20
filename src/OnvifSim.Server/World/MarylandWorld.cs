@@ -94,7 +94,7 @@ public static class MarylandWorld
     public const string VehicleCameraId = "vehicle";
     public const float VehicleCameraHeight = 1.55f;
 
-    // The campus radar and the two quadcopters it reports alongside the walker and the car.
+    // The campus radar and the two aircraft it reports alongside the walker and the car.
     public const string RadarId = "radar1";
     public const string RadarName = "Campus radar";
 
@@ -306,14 +306,15 @@ public static class MarylandWorld
         return world;
     }
 
-    // A pair of quadcopters patrolling above the campus: the radar reports them with the walker and
-    // the car, and the editor shows their routes in the air.
+    // A fixed-wing aircraft and a quadcopter patrolling above the campus: the radar reports them with
+    // the walker and the car and distinguishes Aircraft from Drone, and the editor shows their routes
+    // in the air.
     private static void AddAircraft(WorldModel world)
     {
         world.Aircraft.Add(new AircraftModel
         {
-            Id = "drone-1", Kind = AircraftKind.Quadcopter, Speed = 7, Return = RouteReturn.Loop,
-            Width = 1.5f, Height = 0.6f, Length = 1.8f, Color = "#464a52",
+            Id = "drone-1", Kind = AircraftKind.FixedWing, Speed = 25, Return = RouteReturn.Loop,
+            Width = 11, Height = 3, Length = 8, Color = "#e8ebf0",
             Route = [new(-30, 30, -105), new(15, 30, -105), new(15, 30, -80), new(-30, 30, -80)],
         });
         world.Aircraft.Add(new AircraftModel
@@ -321,7 +322,7 @@ public static class MarylandWorld
             Id = "drone-2", Kind = AircraftKind.Quadcopter, Speed = 9, Return = RouteReturn.Loop,
             Heading = 180,
             Width = 2.2f, Height = 0.8f, Length = 2.6f, Color = "#d9dde4",
-            Route = [new(-145, 42, -60), new(-85, 42, -60), new(-85, 42, -15), new(-145, 42, -15)],
+            Route = [new(-145, 42, -60), new(-85, 42, -60), new(-85, 30, -15), new(-145, 42, -15)],
         });
     }
 

@@ -149,7 +149,7 @@ editor, and put away the ones you no longer use without losing them.
   without restarting; move a world to the trash and restore it, or empty the trash for good. A
   Maryland hall with a fixed master and a PTZ camera facing each other, a doorway onto a ring road
   where a second pair — a master looking back along the way out, a slave between it and the door —
-  follows the person who walks out and turns along the road, a camera riding the car, two quadcopters
+  follows the person who walks out and turns along the road, a camera riding the car, a fixed-wing aircraft and a quadcopter
   patrolling the campus with a radar reporting them, and relays wired to a lamp and a sensor ship as
   an example.
 - See each camera's picture beside the 3D view, with the people, cars and aircraft its analytics
@@ -213,7 +213,7 @@ what the cameras show depends on where they are and where they point.
 Every package carries ffmpeg for the H.264 streams. Worlds are kept in `%LOCALAPPDATA%\OnvifSim`
 or `~/.local/share/OnvifSim`; on first start the default village and the Maryland campus demo world
 are written there. The village has a car and walkers on its road in view of the fixed camera; the
-Maryland world has its cameras, a campus radar and two drones. The editor is at
+Maryland world has its cameras, a campus radar, a fixed-wing aircraft and a quadcopter. The editor is at
 http://localhost:18180/.
 
 | Option | |

@@ -362,21 +362,19 @@ public class MarylandWorldTests
     }
 
     [Fact]
-    public void TheCampus_ComesWithARadarAndTwoDrones()
+    public void TheCampus_ComesWithARadarAndBothAircraftKinds()
     {
-        const int droneCount = 2;
-        const int minimumDroneRoutePoints = 2;
+        const int minimumRoutePoints = 2;
         var world = World();
         var radar = Assert.Single(world.Radars);
         Assert.Equal((MarylandWorld.RadarId, MarylandWorld.RadarName), (radar.Id, radar.Name));
         Assert.Contains(radar.Users, user => user.Username == "admin");
 
-        var drones = world.Aircraft.Where(a => a.Kind == AircraftKind.Quadcopter).ToList();
-        Assert.Equal(droneCount, drones.Count);
-        Assert.Equal(["drone-1", "drone-2"], drones.Select(drone => drone.Id));
-        Assert.All(drones, drone =>
-            Assert.True(drone.Route.Count >= minimumDroneRoutePoints, $"{drone.Id} needs a route to fly"));
-        Assert.All(world.Aircraft, aircraft => Assert.Equal(AircraftKind.Quadcopter, aircraft.Kind));
+        Assert.Equal(["drone-1", "drone-2"], world.Aircraft.Select(aircraft => aircraft.Id));
+        Assert.Equal(AircraftKind.FixedWing, world.Aircraft.Single(a => a.Id == "drone-1").Kind);
+        Assert.Equal(AircraftKind.Quadcopter, world.Aircraft.Single(a => a.Id == "drone-2").Kind);
+        Assert.All(world.Aircraft, aircraft =>
+            Assert.True(aircraft.Route.Count >= minimumRoutePoints, $"{aircraft.Id} needs a route to fly"));
     }
 
     [Fact]

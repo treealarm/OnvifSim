@@ -14,10 +14,11 @@
   settings, include an editor Motion JPEG preview with stream editing, share preview/RTSP/snapshot
   pipelines with cameras, and keep Profile M configuration composition, metadata settings and
   analytics modules per profile (legacy `Profile_1` fields and tokens unchanged).
-- **The Maryland world includes a radar and two drones.** Fresh installations write both the
+- **The Maryland world includes a radar and two aircraft.** Fresh installations write both the
   default village and Maryland (`maryland`) on first start. The demo world ships a campus radar
-  (`radar1`, `admin`/`admin`) and two quadcopters (`drone-1`, `drone-2`) flying over the campus, so
-  the radar's Profile M services and ground-truth metadata report aircraft beside the walker and car.
+  (`radar1`, `admin`/`admin`), a fixed-wing aircraft (`drone-1`) and a quadcopter (`drone-2`)
+  flying over the campus, so the radar's Profile M services and ground-truth metadata report both
+  aircraft kinds, classified `Aircraft` and `Drone`, beside the walker and car.
 - **Profile M review fixes.** The radar's RTSP stream now follows the Media2 profile's configuration
   set: removing `Metadata` or `VideoEncoder` drops the corresponding track, removing `Analytics`
   stops ground-truth documents, and restoring them brings the tracks back. `Metadata_1`'s `Events`
