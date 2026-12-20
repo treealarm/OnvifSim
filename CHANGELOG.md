@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-20)
 
 - **Radar refactoring.** A radar now uses the same stream pipeline and Media2 core as a camera while
   remaining its own device model and top-down whole-world map. All moving objects of the world are
