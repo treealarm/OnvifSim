@@ -53,12 +53,12 @@ public class RadarViewTests
         var world = WorldWith(WorldSize);
         var projection = RadarProjection.For(world, Width, Height);
 
-        Assert.Equal(1.8f, projection.Scale, 3);
-        Assert.Equal(280f, projection.OffsetX, 3);
-        Assert.Equal(0f, projection.OffsetY, 3);
-        Assert.Equal(200f, projection.Half, 3);
-        Assert.Equal((280f, 0f), projection.ToScreen(-200, -200));
-        Assert.Equal((1000f, 720f), projection.ToScreen(200, 200));
+        Assert.Equal(1.75f, projection.Scale, 3);
+        Assert.Equal(290f, projection.OffsetX, 3);
+        Assert.Equal(10f, projection.OffsetY, 3);
+        Assert.Equal(new RadarBounds(-200f, 200f, -200f, 200f), projection.Bounds);
+        Assert.Equal((290f, 10f), projection.ToScreen(-200, -200));
+        Assert.Equal((990f, 710f), projection.ToScreen(200, 200));
 
         // Same X gives the same screen column whatever Z is; same Z the same row.
         var north = projection.ToScreen(25, -150);
@@ -87,7 +87,10 @@ public class RadarViewTests
         Assert.True(box.MaxX - box.MinX + 1 >= RadarViewRenderer.MinMarkerPx, "marker is at least 12 px wide");
         Assert.True(box.MaxY - box.MinY + 1 >= RadarViewRenderer.MinMarkerPx, "marker is at least 12 px tall");
 
-        var painted = PaintedPixels(view.Frame, RadarViewRenderer.PersonColor);
+        // The marker consists of its outline and its fill; its normalized box bounds exactly those pixels.
+        var painted = PaintedPixels(view.Frame, RadarViewRenderer.PersonColor)
+            .Concat(PaintedPixels(view.Frame, RadarViewRenderer.OutlineColor))
+            .ToList();
         Assert.NotEmpty(painted);
         Assert.Equal(box.MinX, painted.Min(p => p.X));
         Assert.Equal(box.MaxX, painted.Max(p => p.X));

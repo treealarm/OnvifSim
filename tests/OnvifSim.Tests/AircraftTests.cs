@@ -355,9 +355,13 @@ public class AircraftGroundTruthTests
             for (int x = 0; x < FrameWidth; x++)
             {
                 int i = (y * FrameWidth + x) * 4;
-                if (view.Frame.Rgba[i] != RadarViewRenderer.AircraftColor.R ||
-                    view.Frame.Rgba[i + 1] != RadarViewRenderer.AircraftColor.G ||
-                    view.Frame.Rgba[i + 2] != RadarViewRenderer.AircraftColor.B) continue;
+                bool fill = view.Frame.Rgba[i] == RadarViewRenderer.AircraftColor.R &&
+                            view.Frame.Rgba[i + 1] == RadarViewRenderer.AircraftColor.G &&
+                            view.Frame.Rgba[i + 2] == RadarViewRenderer.AircraftColor.B;
+                bool outline = view.Frame.Rgba[i] == RadarViewRenderer.OutlineColor.R &&
+                               view.Frame.Rgba[i + 1] == RadarViewRenderer.OutlineColor.G &&
+                               view.Frame.Rgba[i + 2] == RadarViewRenderer.OutlineColor.B;
+                if (!fill && !outline) continue;
                 minX = Math.Min(minX, x);
                 maxX = Math.Max(maxX, x);
                 minY = Math.Min(minY, y);

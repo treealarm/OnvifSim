@@ -11,26 +11,34 @@ public readonly record struct RadarColor(byte R, byte G, byte B);
 // marker actually drawn for it.
 public sealed record RadarMarker(GroundTruthObject Object, FrameBox Box);
 
-// One rendered view: the RGBA frame and every object whose marker was drawn, with its box.
+// One rendered view: the RGBA frame and every object with its box. There is one marker for every
+// object of the ground-truth frame; the renderer may not leave a target out.
 public sealed record RadarView(Frame Frame, IReadOnlyList<RadarMarker> Markers);
 
-// The world in frame pixels: an orthogonal top-down projection of the square terrain with north at
-// the top (-Z up the screen) and the whole terrain fitted into the frame, letterboxed to keep its
-// proportions. The mapping is fixed for the world's terrain and the frame size.
-public readonly record struct RadarProjection(int Width, int Height, float Scale, float OffsetX, float OffsetY, float Half)
+// The world in frame pixels: an orthogonal top-down projection of a world rectangle with north at the
+// top (-Z up the screen). The whole rectangle is fitted into the frame with its proportions kept and
+// letterboxed; a fixed pixel margin keeps a minimum-size marker on the rectangle's edge inside the
+// frame.
+public readonly record struct RadarProjection(int Width, int Height, float Scale, float OffsetX, float OffsetY, RadarBounds Bounds)
 {
-    public static RadarProjection For(WorldModel world, int width, int height)
+    public static RadarProjection For(WorldModel world, int width, int height) =>
+        For(RadarMapBounds.For(world), width, height);
+
+    public static RadarProjection For(RadarBounds bounds, int width, int height)
     {
-        float size = world.Terrain.Size;
-        float half = size / 2f;
-        float scale = MathF.Min(width / size, height / size);
-        float side = size * scale;
-        return new RadarProjection(width, height, scale, (width - side) / 2f, (height - side) / 2f, half);
+        float widthM = MathF.Max(bounds.Width, 0.001f);
+        float depthM = MathF.Max(bounds.Depth, 0.001f);
+        float padding = MathF.Min(RadarViewRenderer.EdgePaddingPx, MathF.Min(width, height) / 4f);
+        float availableW = MathF.Max(1, width - 2 * padding);
+        float availableH = MathF.Max(1, height - 2 * padding);
+        float scale = MathF.Min(availableW / widthM, availableH / depthM);
+        float drawnW = widthM * scale, drawnH = depthM * scale;
+        return new(width, height, scale, (width - drawnW) / 2f, (height - drawnH) / 2f, bounds);
     }
 
     // World metres (X east, Z south) to frame pixels (X right, Y down). North (-Z) is at the top.
     public (float X, float Y) ToScreen(float worldX, float worldZ) =>
-        (OffsetX + (worldX + Half) * Scale, OffsetY + (worldZ + Half) * Scale);
+        (OffsetX + (worldX - Bounds.MinX) * Scale, OffsetY + (worldZ - Bounds.MinZ) * Scale);
 
     public (float X, float Y) ToScreen(Vec3 position) => ToScreen(position.X, position.Z);
 
@@ -43,18 +51,20 @@ public readonly record struct RadarProjection(int Width, int Height, float Scale
         1f - 2f * (maxY + 1) / Height);
 }
 
-// The synthetic top-down view of a radar: a neutral background with the world's square, a coordinate
-// grid, the terrain border and a marker for every person, car and aircraft of the ground-truth frame.
-// It is a visualization only: the world model is the source of truth, and boxes come from the pixels
-// actually painted so BoundingBox and the marker are one rectangle. The orientation of an oriented
-// marker is its body Orientation.Yaw; the direction arrow uses Velocity through Direction, so the two
-// can differ.
+// Renders a radar's synthetic top-down view in layers: the cached static map (terrain, grid, roads,
+// building outlines and other static objects) under a marker for every moving object of the
+// ground-truth frame. The world model defines which objects exist; the renderer only projects their
+// canonical state and boxes the pixels it actually paints.
 public static class RadarViewRenderer
 {
-    // The smallest marker size, pixels: every marker is at least this wide and tall, with its centre
-    // kept on the object.
+    // The smallest marker fill size, pixels: every marker is at least this wide and tall, with its
+    // centre kept on the object. Every marker is outlined in a contrasting colour, so its box is
+    // larger by OutlinePx on every side.
     public const int MinMarkerPx = 12;
-    // Grid spacing inside the world square, metres.
+    public const int OutlinePx = 2;
+    // Room around the map for a minimum-size outlined marker at the edge of the bounds.
+    public const int EdgePaddingPx = MinMarkerPx / 2 + OutlinePx + 2;
+    // Grid spacing inside the world, metres.
     public const float GridStepM = 50f;
 
     public static readonly RadarColor Background = new(0x16, 0x1b, 0x20);
@@ -65,105 +75,101 @@ public static class RadarViewRenderer
     public static readonly RadarColor VehicleColor = new(0xff, 0xb3, 0x00);
     public static readonly RadarColor AircraftColor = new(0x7d, 0xff, 0x6a);
     public static readonly RadarColor DirectionColor = new(0xff, 0xff, 0xff);
+    public static readonly RadarColor OutlineColor = new(0x0a, 0x0d, 0x11);
+    // Default colours of the map layer when a road or building names none of its own.
+    public static readonly RadarColor RoadColor = new(0x55, 0x57, 0x5a);
+    public static readonly RadarColor BuildingColor = new(0xa8, 0xad, 0xb4);
+    public static readonly RadarColor BuildingOutlineColor = new(0x6f, 0x74, 0x7c);
+    public static readonly RadarColor TreeColor = new(0x26, 0x52, 0x30);
+    public static readonly RadarColor RockColor = new(0x76, 0x70, 0x68);
+    public static readonly RadarColor LampColor = new(0xff, 0xd8, 0x66);
 
-    // Draws the world and the objects of the frame; pure, so the same world and moment give the same
-    // picture and boxes.
-    public static RadarView Render(WorldModel world, GroundTruthFrame frame, int width, int height)
+    // Draws the map and every object of the frame. Without an explicit bounds the bounds are computed
+    // from the world and the frame's current positions; a layer may be reused to cache the static map
+    // between frames of the same world, bounds and size. Pure apart from the layer's cache.
+    public static RadarView Render(
+        WorldModel world, GroundTruthFrame frame, int width, int height,
+        RadarBounds? bounds = null, RadarMapLayer? mapLayer = null)
     {
         if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), "The frame size must be positive.");
+        var mapBounds = bounds ?? RadarMapBounds.For(world, frame.Objects);
+        var projection = RadarProjection.For(mapBounds, width, height);
         var image = new Frame(width, height);
-        var projection = RadarProjection.For(world, width, height);
-        DrawBase(image, world, projection);
+        (mapLayer ?? new RadarMapLayer()).PaintInto(image, world, mapBounds, projection);
 
         var markers = new List<RadarMarker>(frame.Objects.Count);
         foreach (var obj in frame.Objects)
         {
-            var (sx, sy) = projection.ToScreen(obj.Position);
-            var pixels = obj.Class switch
-            {
-                GroundTruthClass.Person => DrawPerson(image, obj, projection, sx, sy),
-                GroundTruthClass.Vehicle => DrawOriented(image, obj, projection, sx, sy, VehicleColor),
-                _ => DrawOriented(image, obj, projection, sx, sy, AircraftColor),
-            };
-            // Every object in the frame must be visible: a marker that cannot be drawn is a renderer
-            // defect, never a reason to leave a target out of the picture or the metadata.
-            if (pixels is not { } box)
+            var box = DrawMarker(image, obj, projection);
+            if (box is not { } drawn)
                 throw new InvalidOperationException($"The radar marker for object '{obj.Id}' could not be drawn in the {width}x{height} frame.");
-            if (obj.Direction?.Yaw is { } yaw) DrawDirection(image, sx, sy, yaw);
-            markers.Add(new RadarMarker(obj, projection.ToFrameBox(box.MinX, box.MinY, box.MaxX, box.MaxY)));
+            markers.Add(new RadarMarker(obj, drawn));
         }
         return new RadarView(image, markers);
     }
 
-    private static void DrawBase(Frame image, WorldModel world, RadarProjection projection)
+    private static FrameBox? DrawMarker(Frame image, GroundTruthObject obj, RadarProjection projection)
     {
-        Fill(image, Background);
-        int side = (int)MathF.Round(world.Terrain.Size * projection.Scale);
-        int x0 = (int)MathF.Round(projection.OffsetX);
-        int y0 = (int)MathF.Round(projection.OffsetY);
-        FillRect(image, x0, y0, x0 + side - 1, y0 + side - 1, MapBackground);
-        for (float g = -projection.Half; g <= projection.Half + 0.01f; g += GridStepM)
+        var (sx, sy) = projection.ToScreen(obj.Position);
+        var pixels = new PixelBounds();
+        if (obj.Class == GroundTruthClass.Person)
         {
-            var (gx, gy) = projection.ToScreen(g, g);
-            int ix = (int)MathF.Round(gx), iy = (int)MathF.Round(gy);
-            FillRect(image, ix, y0, ix, y0 + side - 1, GridColor);
-            FillRect(image, x0, iy, x0 + side - 1, iy, GridColor);
+            float footprint = MathF.Max(obj.Dimensions.X, obj.Dimensions.Z) * projection.Scale;
+            float radius = MathF.Max(footprint, MinMarkerPx) / 2f;
+            DrawCircle(image, sx, sy, radius + OutlinePx, OutlineColor, ref pixels);
+            DrawCircle(image, sx, sy, radius, PersonColor, ref pixels);
         }
-        FillRect(image, x0, y0, x0 + side - 1, y0, BorderColor);
-        FillRect(image, x0, y0 + side - 1, x0 + side - 1, y0 + side - 1, BorderColor);
-        FillRect(image, x0, y0, x0, y0 + side - 1, BorderColor);
-        FillRect(image, x0 + side - 1, y0, x0 + side - 1, y0 + side - 1, BorderColor);
+        else
+        {
+            var color = obj.Class == GroundTruthClass.Vehicle ? VehicleColor : AircraftColor;
+            float yaw = obj.Orientation.Yaw * MathF.PI / 180f;
+            float fx = MathF.Sin(yaw), fy = -MathF.Cos(yaw);
+            float rx = MathF.Cos(yaw), ry = MathF.Sin(yaw);
+            float length = MathF.Max(obj.Dimensions.Z * projection.Scale, MinMarkerPx);
+            float width = MathF.Max(obj.Dimensions.X * projection.Scale, MinMarkerPx);
+            DrawOrientedRect(image, sx, sy, fx, fy, rx, ry, length / 2f + OutlinePx, width / 2f + OutlinePx, OutlineColor, ref pixels);
+            DrawOrientedRect(image, sx, sy, fx, fy, rx, ry, length / 2f, width / 2f, color, ref pixels);
+        }
+        if (obj.Direction?.Yaw is { } directionYaw) DrawDirection(image, sx, sy, directionYaw);
+        return pixels.Any ? projection.ToFrameBox(pixels.MinX, pixels.MinY, pixels.MaxX, pixels.MaxY) : null;
     }
 
-    private static (int MinX, int MinY, int MaxX, int MaxY)? DrawPerson(Frame image, GroundTruthObject obj, RadarProjection projection, float sx, float sy)
+    private static void DrawCircle(Frame image, float cx, float cy, float radius, RadarColor color, ref PixelBounds pixels)
     {
-        float footprint = MathF.Max(obj.Dimensions.X, obj.Dimensions.Z) * projection.Scale;
-        float radius = MathF.Max(footprint, MinMarkerPx) / 2f;
         float r2 = radius * radius;
-        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
-        int cx0 = Math.Max(0, (int)MathF.Floor(sx - radius - 1));
-        int cx1 = Math.Min(image.Width - 1, (int)MathF.Ceiling(sx + radius + 1));
-        int cy0 = Math.Max(0, (int)MathF.Floor(sy - radius - 1));
-        int cy1 = Math.Min(image.Height - 1, (int)MathF.Ceiling(sy + radius + 1));
-        for (int y = cy0; y <= cy1; y++)
-            for (int x = cx0; x <= cx1; x++)
+        int x0 = Math.Max(0, (int)MathF.Floor(cx - radius - 1));
+        int x1 = Math.Min(image.Width - 1, (int)MathF.Ceiling(cx + radius + 1));
+        int y0 = Math.Max(0, (int)MathF.Floor(cy - radius - 1));
+        int y1 = Math.Min(image.Height - 1, (int)MathF.Ceiling(cy + radius + 1));
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
             {
-                float dx = x + 0.5f - sx, dy = y + 0.5f - sy;
+                float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
                 if (dx * dx + dy * dy > r2) continue;
-                SetPixel(image, x, y, PersonColor);
-                minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                SetPixel(image, x, y, color);
+                pixels.Add(x, y);
             }
-        return minX == int.MaxValue ? null : (minX, minY, maxX, maxY);
     }
 
-    private static (int MinX, int MinY, int MaxX, int MaxY)? DrawOriented(Frame image, GroundTruthObject obj, RadarProjection projection, float sx, float sy, RadarColor color)
+    private static void DrawOrientedRect(
+        Frame image, float sx, float sy, float fx, float fy, float rx, float ry,
+        float halfLength, float halfWidth, RadarColor color, ref PixelBounds pixels)
     {
-        // Orientation.Yaw is the body's heading clockwise from north; north is up the screen (-Y).
-        float yaw = obj.Orientation.Yaw * MathF.PI / 180f;
-        float fx = MathF.Sin(yaw), fy = -MathF.Cos(yaw);
-        float rx = MathF.Cos(yaw), ry = MathF.Sin(yaw);
-        float length = MathF.Max(obj.Dimensions.Z * projection.Scale, MinMarkerPx);
-        float width = MathF.Max(obj.Dimensions.X * projection.Scale, MinMarkerPx);
-        float halfLength = length / 2f, halfWidth = width / 2f;
         float reachX = MathF.Abs(fx) * halfLength + MathF.Abs(rx) * halfWidth;
         float reachY = MathF.Abs(fy) * halfLength + MathF.Abs(ry) * halfWidth;
-        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
-        int cx0 = Math.Max(0, (int)MathF.Floor(sx - reachX - 1));
-        int cx1 = Math.Min(image.Width - 1, (int)MathF.Ceiling(sx + reachX + 1));
-        int cy0 = Math.Max(0, (int)MathF.Floor(sy - reachY - 1));
-        int cy1 = Math.Min(image.Height - 1, (int)MathF.Ceiling(sy + reachY + 1));
-        for (int y = cy0; y <= cy1; y++)
-            for (int x = cx0; x <= cx1; x++)
+        int x0 = Math.Max(0, (int)MathF.Floor(sx - reachX - 1));
+        int x1 = Math.Min(image.Width - 1, (int)MathF.Ceiling(sx + reachX + 1));
+        int y0 = Math.Max(0, (int)MathF.Floor(sy - reachY - 1));
+        int y1 = Math.Min(image.Height - 1, (int)MathF.Ceiling(sy + reachY + 1));
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
             {
                 float dx = x + 0.5f - sx, dy = y + 0.5f - sy;
                 if (MathF.Abs(dx * fx + dy * fy) > halfLength) continue;
                 if (MathF.Abs(dx * rx + dy * ry) > halfWidth) continue;
                 SetPixel(image, x, y, color);
-                minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+                pixels.Add(x, y);
             }
-        return minX == int.MaxValue ? null : (minX, minY, maxX, maxY);
     }
 
     // A small arrowhead near the centre pointing along Direction (device frame: 0° right/east, 90°
@@ -206,32 +212,41 @@ public static class RadarViewRenderer
     private static float Edge(float px, float py, float ax, float ay, float bx, float by) =>
         (px - ax) * (by - ay) - (py - ay) * (bx - ax);
 
-    private static void Fill(Frame image, RadarColor color)
-    {
-        var rgba = image.Rgba;
-        for (int i = 0; i < rgba.Length; i += 4)
-        {
-            rgba[i] = color.R;
-            rgba[i + 1] = color.G;
-            rgba[i + 2] = color.B;
-            rgba[i + 3] = 255;
-        }
-    }
-
-    private static void FillRect(Frame image, int x0, int y0, int x1, int y1, RadarColor color)
-    {
-        x0 = Math.Max(0, x0); y0 = Math.Max(0, y0);
-        x1 = Math.Min(image.Width - 1, x1); y1 = Math.Min(image.Height - 1, y1);
-        for (int y = y0; y <= y1; y++)
-            for (int x = x0; x <= x1; x++) SetPixel(image, x, y, color);
-    }
-
-    private static void SetPixel(Frame image, int x, int y, RadarColor color)
+    internal static void SetPixel(Frame image, int x, int y, RadarColor color)
     {
         int i = (y * image.Width + x) * 4;
         image.Rgba[i] = color.R;
         image.Rgba[i + 1] = color.G;
         image.Rgba[i + 2] = color.B;
         image.Rgba[i + 3] = 255;
+    }
+
+    internal static RadarColor ParseColor(string? hex, RadarColor fallback)
+    {
+        if (hex is { Length: 7 } && hex[0] == '#' &&
+            int.TryParse(hex.AsSpan(1), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int value))
+            return new RadarColor((byte)((value >> 16) & 0xff), (byte)((value >> 8) & 0xff), (byte)(value & 0xff));
+        return fallback;
+    }
+
+    private struct PixelBounds
+    {
+        public int MinX, MinY, MaxX, MaxY;
+        public bool Any;
+
+        public void Add(int x, int y)
+        {
+            if (!Any)
+            {
+                MinX = MaxX = x;
+                MinY = MaxY = y;
+                Any = true;
+                return;
+            }
+            MinX = Math.Min(MinX, x);
+            MaxX = Math.Max(MaxX, x);
+            MinY = Math.Min(MinY, y);
+            MaxY = Math.Max(MaxY, y);
+        }
     }
 }

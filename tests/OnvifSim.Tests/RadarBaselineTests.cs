@@ -63,9 +63,10 @@ public class RadarBaselineTests
         };
         var projection = RadarProjection.For(world, Width, Height);
 
-        Assert.Equal((7.2f, 280f, 0f), (projection.Scale, projection.OffsetX, projection.OffsetY));
-        Assert.Equal((280f, 0f), projection.ToScreen(-50, -50));
-        Assert.Equal((1000f, 720f), projection.ToScreen(50, 50));
+        // The map fills the frame inside the marker margin (EdgePaddingPx), letterboxed left and right.
+        Assert.Equal((7f, 290f, 10f), (projection.Scale, projection.OffsetX, projection.OffsetY));
+        Assert.Equal((290f, 10f), projection.ToScreen(-50, -50));
+        Assert.Equal((990f, 710f), projection.ToScreen(50, 50));
         Assert.Equal(projection.ToScreen(10, -20).X, projection.ToScreen(10, 20).X);
         Assert.True(projection.ToScreen(0, -25).Y < projection.ToScreen(0, 25).Y);
     }
@@ -96,7 +97,8 @@ public class RadarBaselineTests
         float centerY = (1 - (personBox.Top + personBox.Bottom) / 2f) * Height / 2f;
         Assert.InRange(centerX, personX - 0.5f, personX + 0.5f);
         Assert.InRange(centerY, personY - 0.5f, personY + 0.5f);
-        Assert.True((personBox.Right - personBox.Left) * Width / 2f >= RadarViewRenderer.MinMarkerPx - 0.01f);
+        // The outline makes the drawn box larger than the minimum marker fill.
+        Assert.True((personBox.Right - personBox.Left) * Width / 2f >= RadarViewRenderer.MinMarkerPx);
         var carMarker = view.Markers[1];
         Assert.True(carMarker.Box.Top > carMarker.Box.Bottom);
         Assert.True(carMarker.Box.Right > carMarker.Box.Left);

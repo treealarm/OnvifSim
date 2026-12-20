@@ -44,10 +44,15 @@ public sealed class RadarSession
     private readonly Lock _gate = new();
     private readonly List<RadarFrameQueue> _videoSubscribers = [];
     private readonly List<RadarFrameQueue> _metadataSubscribers = [];
+    private readonly RadarMapLayer _mapLayer = new();
     private CancellationTokenSource? _cts;
     private bool _stopped;
     private long? _metadataCursor;
     private int _synchronizationPoint;
+    // The bounds belong to one world copy and only expand while that world lives: normal motion never
+    // shifts the map, and a new world starts from its own bounds.
+    private WorldModel? _boundsWorld;
+    private RadarBounds _bounds;
 
     internal RadarSession(
         string radarId, SceneState scene, GroundTruthProvider provider, RadarTargetRegistry targets, TimeProvider time,
@@ -210,7 +215,11 @@ public sealed class RadarSession
         var now = _time.GetUtcNow();
         var world = snapshot.World;
         var capture = _provider.Capture(world, now);
-        var view = RadarViewRenderer.Render(world, capture, RadarMedia.Width, RadarMedia.Height);
+        var bounds = ReferenceEquals(_boundsWorld, world) ? _bounds : RadarMapBounds.For(world);
+        bounds = RadarMapBounds.IncludeCurrent(bounds, capture.Objects);
+        _bounds = bounds;
+        _boundsWorld = world;
+        var view = RadarViewRenderer.Render(world, capture, RadarMedia.Width, RadarMedia.Height, bounds, _mapLayer);
 
         // The renderer draws every target of the frame; its boxes only say where the markers landed.
         var boxes = new Dictionary<string, FrameBox>(view.Markers.Count, StringComparer.Ordinal);

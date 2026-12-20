@@ -25,12 +25,12 @@ public class RadarSessionTests
     private static readonly TimeSpan TickStep = TimeSpan.FromSeconds(1.0 / OnvifSim.Onvif.Services.RadarMedia.Fps);
 
     private static (WorldStore Store, GroundTruthProvider Provider, FakeTimeProvider Time, RadarSessionManager Manager) CreateSim(
-        TempDir dir, Action<WorldModel>? change = null)
+        TempDir dir, Action<WorldModel>? change = null, float worldSize = WorldSize)
     {
         var world = new WorldModel
         {
             Geo = new GeoModel { Latitude = 39.2, Longitude = -77.35, Elevation = 10 },
-            Terrain = new TerrainModel { Size = WorldSize, Resolution = 1, Heights = [0, 0, 0, 0] },
+            Terrain = new TerrainModel { Size = worldSize, Resolution = 1, Heights = [0, 0, 0, 0] },
         };
         world.Radars.Add(new RadarModel { Id = RadarId, Name = RadarName });
         change?.Invoke(world);
@@ -310,6 +310,48 @@ public class RadarSessionTests
 
         var next = ObjectIds(XmlFrame((await NextTickAsync(time, subscription))[0]));
         Assert.Equal(first, next);
+    }
+
+    [Fact]
+    public async Task MovingObject_KeepsTheSameMapScale_AndANewObjectOutsideExpandsItBeforeDrawing()
+    {
+        using var dir = new TempDir();
+        var (store, _, time, manager) = CreateSim(dir, w =>
+        {
+            w.Walkers.Add(new WalkerModel
+            {
+                Id = RadarTestSupport.PersonId,
+                Route = [new GroundPoint(-20, 0), new GroundPoint(20, 0)],
+                Speed = 2,
+            });
+        }, worldSize: 10f);
+        using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+
+        var first = XmlFrame(await FirstFrameAsync(subscription));
+        var second = XmlFrame((await NextTickAsync(time, subscription))[0]);
+        var firstBox = BoxOf(first, RadarTestSupport.PersonId);
+        var secondBox = BoxOf(second, RadarTestSupport.PersonId);
+        // Moving along the route does not change the map bounds: marker size and scale stay the same.
+        Assert.Equal(firstBox.Right - firstBox.Left, secondBox.Right - secondBox.Left, 4);
+        Assert.Equal(firstBox.Top - firstBox.Bottom, secondBox.Top - secondBox.Bottom, 4);
+        Assert.NotEqual(firstBox.Left, secondBox.Left, 4);
+
+        // A new object far outside the old bounds expands them before the next frame is drawn.
+        store.Update(w => w.Walkers.Add(Walker("walker-far", 300, 0)));
+        var expanded = XmlFrame((await NextTickAsync(time, subscription))[0]);
+        var farBox = BoxOf(expanded, "walker-far");
+        Assert.InRange(farBox.Left, -1f, 1f);
+        Assert.InRange(farBox.Right, -1f, 1f);
+        Assert.True(farBox.Left < 0.9f && farBox.Right > -0.9f);
+        Assert.Equal(2, ObjectIds(expanded).Count);
+    }
+
+    private static FrameBox BoxOf(XElement frame, string uuid)
+    {
+        var obj = frame.Elements(RadarTestSupport.Tt + "Object").Single(o => o.Attribute("UUID")!.Value == uuid);
+        var bounds = obj.Descendants(RadarTestSupport.Tt + "BoundingBox").Single();
+        float Attr(string name) => float.Parse(bounds.Attribute(name)!.Value, System.Globalization.CultureInfo.InvariantCulture);
+        return new FrameBox(Attr("left"), Attr("top"), Attr("right"), Attr("bottom"));
     }
 
     [Fact]
