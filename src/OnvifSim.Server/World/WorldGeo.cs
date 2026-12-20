@@ -40,6 +40,21 @@ public static class WorldGeo
         return bearing < 0 ? bearing + 360f : bearing;
     }
 
+    // The true azimuth of the horizontal projection of a world velocity vector: degrees clockwise from
+    // true north in [0, 360); null when there is no horizontal motion to point along.
+    public static float? TrueCourse(WorldModel world, Vec3 velocity) => TrueCourse(world.Geo, velocity);
+
+    public static float? TrueCourse(GeoModel geo, Vec3 velocity)
+    {
+        float speed = MathF.Sqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z);
+        if (speed <= 0) return null;
+        float horizontal = MathF.Sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z);
+        if (horizontal <= 1e-5f * speed) return null;
+        // World north is -Z, east is +X: heading clockwise from world north.
+        float heading = MathF.Atan2(velocity.X, -velocity.Z) * 180 / MathF.PI;
+        return TrueHeading(geo, heading);
+    }
+
     private static (double East, double North) EastNorth(GeoModel geo, double x, double z)
     {
         var (c, s) = Rotation(geo);

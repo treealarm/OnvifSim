@@ -235,6 +235,81 @@ public class GroundTruthTests
     }
 
     [Fact]
+    public void CanonicalKinematics_CarryTrueHeadingCourseHeightsAndVerticalSpeed()
+    {
+        var world = new WorldModel
+        {
+            Geo = new GeoModel { Latitude = 39.2, Longitude = -77.35, Elevation = 10, North = 30 },
+            Terrain = new TerrainModel { Size = 100, Resolution = 1, Heights = [4, 4, 4, 4] },
+            // Facing east (world yaw 90) while flying north-east and climbing.
+            Aircraft =
+            [
+                new AircraftModel
+                {
+                    Id = "air-1",
+                    Kind = AircraftKind.Quadcopter,
+                    Heading = 90,
+                    Route = [new Vec3(0, 20, 0), new Vec3(10, 30, -10)],
+                    Speed = 10,
+                },
+            ],
+        };
+        var now = Start.AddSeconds(0.5);
+        var pose = AircraftMotion.PoseAt(world.Aircraft[0], now);
+
+        var obj = Assert.Single(_provider.Capture(world, now).Objects);
+
+        // World yaw 90 + anchor north 30 = true heading 120. The route's horizontal travel is
+        // north-east or south-west; whichever leg the clock is on, the true course is its world
+        // heading plus the anchor offset and differs from the body heading.
+        Assert.Equal(120f, obj.TrueHeading, 3);
+        float worldCourse = MathF.Atan2(pose.Velocity.X, -pose.Velocity.Z) * 180 / MathF.PI;
+        float expectedCourse = (worldCourse + world.Geo.North + 360f) % 360f;
+        Assert.Equal(expectedCourse, obj.CourseOverGround!.Value, 3);
+        Assert.NotEqual(obj.TrueHeading, obj.CourseOverGround.Value);
+        Assert.Equal(90f, obj.Orientation.Yaw, 3);
+        // World Y is absolute altitude; height above ground subtracts the 4 m terrain below it.
+        Assert.InRange(obj.HeightAboveGround, 16f, 26f);
+        Assert.Equal(4f, obj.Position.Y - obj.HeightAboveGround, 3);
+        Assert.Equal(world.Geo.Elevation + obj.Position.Y, obj.Geo.Elevation, 3);
+        Assert.Equal(pose.Velocity.Y, obj.VerticalSpeed);
+        Assert.NotEqual(0f, obj.VerticalSpeed);
+    }
+
+    [Fact]
+    public void StandingObject_HasZeroSpeedNoCourseAndMeasuredZeroAngles()
+    {
+        var world = new WorldModel
+        {
+            Geo = new GeoModel(),
+            Walkers = [new WalkerModel { Id = WalkerId, Route = [new GroundPoint(0, 0)], Speed = WalkSpeed }],
+        };
+
+        var obj = Assert.Single(_provider.Capture(world, Start).Objects);
+
+        Assert.Equal(0f, obj.Speed);
+        Assert.Null(obj.CourseOverGround);
+        Assert.Null(obj.Direction);
+        Assert.Equal(0f, obj.VerticalSpeed);
+        Assert.Equal(0f, obj.HeightAboveGround);
+        // An old world without a geo anchor or heightmap is the equator at elevation 0 on flat ground.
+        Assert.Equal(0f, obj.TrueHeading);
+        Assert.Equal(0, obj.Geo.Latitude);
+        Assert.Equal(0, obj.Geo.Longitude);
+        Assert.Equal(0, obj.Geo.Elevation);
+    }
+
+    [Fact]
+    public void TrueCourse_IsAbsentForPureVerticalFlight_AndWrappedInto0To360()
+    {
+        var geo = new GeoModel { North = 350 };
+        Assert.Null(WorldGeo.TrueCourse(geo, new Vec3(0, 5, 0)));
+        // World north (-Z) has true bearing 350; world east (+X, yaw 90) has 80.
+        Assert.Equal(350f, WorldGeo.TrueCourse(geo, new Vec3(0, 0, -1))!.Value, 3);
+        Assert.Equal(80f, WorldGeo.TrueCourse(geo, new Vec3(1, 0, 0))!.Value, 3);
+    }
+
+    [Fact]
     public void SameWorldAndTime_ProduceTheSameFrame()
     {
         var walker = new WalkerModel

@@ -58,7 +58,11 @@ public readonly record struct GroundTruthDirection(float? Yaw, float? Pitch)
 
 // One object's ground-truth state at a moment. Position is the centre of the base (on the ground for
 // ground objects, absolute world metres for aircraft), Velocity the vector the base moves with,
-// Orientation the body's, and Dimensions width, height and length/depth in metres.
+// Orientation the body's, and Dimensions width, height and length/depth in metres. TrueHeading is the
+// body's true azimuth on the Earth (degrees clockwise from true north, including the world anchor's
+// north offset), CourseOverGround the true azimuth of horizontal travel (null when there is none),
+// HeightAboveGround the base's height over the terrain under it and VerticalSpeed the vertical part
+// of Velocity.
 public sealed record GroundTruthObject(
     string Id,
     GroundTruthClass Class,
@@ -76,4 +80,18 @@ public sealed record GroundTruthObject(
     // The direction of travel, or null when the object stands still. It comes from Velocity, never from
     // Orientation: an aircraft flying sideways can have the two differ.
     public GroundTruthDirection? Direction => GroundTruthDirection.FromVelocity(Velocity, Airborne);
+
+    // True azimuth of the body's forward axis, degrees clockwise from true north. Without a world geo
+    // offset this equals Orientation.Yaw.
+    public float TrueHeading { get; init; } = Orientation.Yaw;
+
+    // True azimuth of the horizontal velocity, degrees clockwise from true north; null when the object
+    // has no horizontal motion.
+    public float? CourseOverGround { get; init; }
+
+    // Height of the base above the terrain directly beneath it, metres. A ground object sits at zero.
+    public float HeightAboveGround { get; init; }
+
+    // Vertical component of the velocity vector, metres per second.
+    public float VerticalSpeed => Velocity.Y;
 }

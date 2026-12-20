@@ -69,6 +69,7 @@ builder.Services.AddSingleton(sp => H264Support.Detect(options, sp.GetRequiredSe
 builder.Services.AddSingleton<FeedManager>();
 builder.Services.AddSingleton<AnalyticsManager>();
 builder.Services.AddSingleton<GroundTruthProvider>();
+builder.Services.AddSingleton<RadarTargetRegistry>();
 builder.Services.AddSingleton<RadarSessionManager>();
 builder.Services.AddSingleton<PullPoints>();
 builder.Services.AddSingleton<RadarEventStream>();

@@ -158,6 +158,52 @@ public class RadarViewTests
         Assert.True(westArrow.X < -0.5f, $"the arrow must point west, got dx={westArrow.X}");
     }
 
+    [Fact]
+    public void ResolutionAndScale_ChangeBoxes_ButNotMetricStateOrTargetSet()
+    {
+        var world = WorldWith(WorldSize);
+        var person = Person(-5, 3);
+        var car = Car(7, -4, yaw: 30, new Vec3(0, 0, -8));
+        var frame = Frame(person, car);
+
+        var small = RadarViewRenderer.Render(world, frame, 640, 360);
+        var large = RadarViewRenderer.Render(world, frame, 1280, 720);
+
+        Assert.Equal([person, car], small.Markers.Select(m => m.Object));
+        Assert.Equal([person, car], large.Markers.Select(m => m.Object));
+        Assert.NotEqual(small.Markers[0].Box, large.Markers[0].Box);
+        Assert.Equal(person.Position, large.Markers[0].Object.Position);
+        Assert.Equal(person.Geo, large.Markers[0].Object.Geo);
+        Assert.Equal(person.TrueHeading, large.Markers[0].Object.TrueHeading);
+        Assert.Equal(person.CourseOverGround, large.Markers[0].Object.CourseOverGround);
+        Assert.Equal(person.HeightAboveGround, large.Markers[0].Object.HeightAboveGround);
+        Assert.Equal(car.Dimensions, large.Markers[1].Object.Dimensions);
+        Assert.Equal(car.Velocity, large.Markers[1].Object.Velocity);
+    }
+
+    [Fact]
+    public void AllMobileClasses_IncludingOverlappingTargets_AreDrawnAndReturnedInStableOrder()
+    {
+        var world = new WorldModel
+        {
+            Terrain = new TerrainModel { Size = BusyWorldSize, Resolution = 1, Heights = [0, 0, 0, 0] },
+            Walkers = [new WalkerModel { Id = "walker-a", Route = [new GroundPoint(0, 0)] }],
+            Vehicles = [new VehicleModel { Id = "car-a", Route = [new GroundPoint(0, 0)] }],
+            Aircraft =
+            [
+                new AircraftModel { Id = "plane-a", Kind = AircraftKind.FixedWing, Route = [new Vec3(0, 20, 0)] },
+                new AircraftModel { Id = "drone-a", Kind = AircraftKind.Quadcopter, Route = [new Vec3(0, 20, 0)] },
+            ],
+        };
+        var capture = new GroundTruthProvider().Capture(world, Now);
+
+        var view = RadarViewRenderer.Render(world, capture, Width, Height);
+        var again = RadarViewRenderer.Render(world, capture, Width, Height);
+
+        Assert.Equal(["walker-a", "car-a", "plane-a", "drone-a"], view.Markers.Select(m => m.Object.Id));
+        Assert.Equal(view.Markers.Select(m => m.Box), again.Markers.Select(m => m.Box));
+    }
+
     private static Frame Render(WorldModel world, params GroundTruthObject[] objects)
     {
         var view = RadarViewRenderer.Render(world, Frame(objects), Width, Height);

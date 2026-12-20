@@ -154,12 +154,18 @@ public static class MetadataDocument
         new RadarDocumentObject(1,
             new GroundTruthObject("walker-1", GroundTruthClass.Person,
                 new Vec3(-10, 0, 0), new Vec3(1.4f, 0, 0), new Orientation3D(90, 0, 0),
-                PersonMesh.Dimensions(1.75f), new GeoPosition(39.2, -77.35, 0)),
+                PersonMesh.Dimensions(1.75f), new GeoPosition(39.2, -77.35, 0))
+            {
+                TrueHeading = 90, CourseOverGround = 90, HeightAboveGround = 0,
+            },
             new FrameBox(-0.2f, -0.1f, -0.18f, -0.05f)),
         new RadarDocumentObject(2,
             new GroundTruthObject("vehicle-1", GroundTruthClass.Vehicle,
                 new Vec3(10, 0, 0), new Vec3(8, 0, 0), new Orientation3D(90, 0, 0),
-                new Vec3(1.8f, 1.45f, 4.4f), new GeoPosition(39.2, -77.35, 0)),
+                new Vec3(1.8f, 1.45f, 4.4f), new GeoPosition(39.2, -77.35, 0))
+            {
+                TrueHeading = 90, CourseOverGround = 90, HeightAboveGround = 0,
+            },
             new FrameBox(0.1f, 0.05f, 0.12f, 0.09f)),
     ]);
 
@@ -229,6 +235,11 @@ public static class MetadataDocument
         writer.WriteAttributeString("pitch", Number(truth.Orientation.Pitch));
         writer.WriteAttributeString("roll", Number(truth.Orientation.Roll));
         writer.WriteEndElement();
+        WriteMeasurement(writer, ons, "TrueHeading", truth.TrueHeading, "deg", "trueNorth");
+        if (truth.CourseOverGround is { } course)
+            WriteMeasurement(writer, ons, "CourseOverGround", course, "deg", "trueNorth");
+        WriteMeasurement(writer, ons, "HeightAboveGround", truth.HeightAboveGround, "m", "terrain");
+        WriteMeasurement(writer, ons, "VerticalSpeed", truth.VerticalSpeed, "m/s", "up");
         writer.WriteEndElement();
         writer.WriteEndElement();
 
@@ -291,6 +302,17 @@ public static class MetadataDocument
         writer.WriteAttributeString("x", Number(v.X));
         writer.WriteAttributeString("y", Number(v.Y));
         writer.WriteAttributeString("z", Number(v.Z));
+        writer.WriteEndElement();
+    }
+
+    // A scalar measurement of the vendor ground-truth extension with its unit and reference in the
+    // document itself, so a client cannot read metres as feet or a world angle as a true azimuth.
+    private static void WriteMeasurement(XmlWriter writer, string ns, string name, float value, string unit, string reference)
+    {
+        writer.WriteStartElement("ons", name, ns);
+        writer.WriteAttributeString("unit", unit);
+        writer.WriteAttributeString("reference", reference);
+        writer.WriteString(Number(value));
         writer.WriteEndElement();
     }
 

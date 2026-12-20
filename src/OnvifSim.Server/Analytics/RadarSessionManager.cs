@@ -8,24 +8,29 @@ namespace OnvifSim.Analytics;
 // Owns the radar sessions, one per radar id: a subscriber asks for one and gets a subscription on the
 // radar's current session, created on the spot. The manager only manages lifetimes: it hands out
 // subscriptions, forwards SetSynchronizationPoint to the active session, renders a snapshot and
-// shuts every session down when the world switches, so the new world starts with fresh sessions and
-// fresh ObjectId counters.
+// shuts every session down when the world's period changes (a switch or a whole-file replacement),
+// so streams of the old period end. ObjectIds live in the world's RadarTargetRegistry and are not
+// reset by a session stopping or a radar rebooting.
 public sealed class RadarSessionManager
 {
     private readonly SceneState _scene;
     private readonly GroundTruthProvider _provider;
+    private readonly RadarTargetRegistry _targets;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, RadarSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
 
-    public RadarSessionManager(SceneState scene, GroundTruthProvider provider, TimeProvider time, WorldStore store, ILoggerFactory loggers)
+    public RadarSessionManager(
+        SceneState scene, GroundTruthProvider provider, RadarTargetRegistry targets, TimeProvider time, WorldStore store, ILoggerFactory loggers)
     {
         _scene = scene;
         _provider = provider;
+        _targets = targets;
         _time = time;
         _logger = loggers.CreateLogger<RadarSession>();
         store.Switched += _ => ShutdownAll();
+        store.Reset += ShutdownAll;
     }
 
     // Subscribes to a track of the radar's session, starting a session if none is running; null when
@@ -42,7 +47,7 @@ public sealed class RadarSessionManager
                 // start a fresh one, never attach to a stopped session.
                 _sessions.Remove(radarId);
             }
-            var session = new RadarSession(radarId, _scene, _provider, _time, OnSessionStopped, _logger);
+            var session = new RadarSession(radarId, _scene, _provider, _targets, _time, OnSessionStopped, _logger);
             if (!session.TrySubscribe(track, out var created)) return null;
             _sessions[radarId] = session;
             return created;

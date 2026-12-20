@@ -32,6 +32,10 @@ public sealed class WorldStore
     // Runtime state that belongs to the world being left (head motion, SD cards, offline cameras) resets
     // here.
     public event Action<WorldSwitch>? Switched;
+    // A whole-file replacement of the active world starts a new world period, just like a switch:
+    // state that identifies objects in the world (the radar target registry) starts over here, before
+    // Changed announces the new world.
+    public event Action? Reset;
 
     public WorldStore(string dataDirectory, Action<WorldModel>? validate = null)
     {
@@ -149,27 +153,33 @@ public sealed class WorldStore
         }
     }
 
-    // Subscribers are told inside the lock, so they see changes in the order they were made.
+    // Replacing the active world from a whole model (PUT /api/world, loading a world file) starts a
+    // new world period. Subscribers are told inside the lock, so they see changes in the order they
+    // were made.
     public void Replace(WorldModel world)
     {
         lock (_gate)
         {
             SaveWorld(_activeName, world);
             _world = world;
+            Reset?.Invoke();
             Changed?.Invoke(world);
         }
     }
 
     // Applies a change to a copy of the current world and makes the copy current, atomically, so two
     // writers (ONVIF clients, the editor) never lose each other's edits. The world in hand stays
-    // untouched for everyone still reading it.
+    // untouched for everyone still reading it. This is an ordinary edit: the world period, and with
+    // it the identity of objects that stay in the world, does not change.
     public void Update(Action<WorldModel> change)
     {
         lock (_gate)
         {
             var copy = JsonSerializer.Deserialize<WorldModel>(JsonSerializer.Serialize(_world, Json), Json)!;
             change(copy);
-            Replace(copy);
+            SaveWorld(_activeName, copy);
+            _world = copy;
+            Changed?.Invoke(copy);
         }
     }
 

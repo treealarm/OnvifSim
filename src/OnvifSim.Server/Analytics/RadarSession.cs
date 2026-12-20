@@ -23,16 +23,21 @@ public sealed record RadarFrame(
     int DeleteCount,
     bool SynchronizationPoint);
 
-// The one producer of frames for one radar: the first subscriber of any track starts the loop, the
-// last one leaving stops it. Every tick takes one world snapshot and one moment, captures the ground
-// truth, renders the synthetic view once, encodes video and builds the XML only for the tracks that
-// are watched, and publishes one frame to everyone. ObjectIds live in the session and are never
-// reused; they are reset when the session ends (last subscriber leaves, world switches, radar leaves).
+// The one producer of radar frames: the first subscriber of any track starts the loop, the last one
+// leaving stops it. Every tick takes one world snapshot and one moment, captures the ground truth,
+// renders the synthetic view once, encodes video and builds the XML only for the tracks that are
+// watched, and publishes one frame to everyone.
+//
+// The targets and their ObjectIds belong to the world's RadarTargetRegistry, never to this session:
+// every object the world has is captured and drawn, and the document lists all of them whether or
+// not a marker was visible or anybody was watching. The session only consumes the registry's
+// deletions when a metadata track is connected, so a metadata gap is bridged by the queue.
 public sealed class RadarSession
 {
     private readonly string _radarId;
     private readonly SceneState _scene;
     private readonly GroundTruthProvider _provider;
+    private readonly RadarTargetRegistry _targets;
     private readonly TimeProvider _time;
     private readonly Action<RadarSession> _onStopped;
     private readonly ILogger _logger;
@@ -41,17 +46,17 @@ public sealed class RadarSession
     private readonly List<RadarFrameQueue> _metadataSubscribers = [];
     private CancellationTokenSource? _cts;
     private bool _stopped;
-    private Dictionary<string, int> _ids = new(StringComparer.Ordinal);
-    private int _nextId = 1;
+    private long? _metadataCursor;
     private int _synchronizationPoint;
 
     internal RadarSession(
-        string radarId, SceneState scene, GroundTruthProvider provider, TimeProvider time,
+        string radarId, SceneState scene, GroundTruthProvider provider, RadarTargetRegistry targets, TimeProvider time,
         Action<RadarSession> onStopped, ILogger logger)
     {
         _radarId = radarId;
         _scene = scene;
         _provider = provider;
+        _targets = targets;
         _time = time;
         _onStopped = onStopped;
         _logger = logger;
@@ -73,7 +78,14 @@ public sealed class RadarSession
                 subscription = null!;
                 return false;
             }
-            (track == RadarTrack.Video ? _videoSubscribers : _metadataSubscribers).Add(queue);
+            if (track == RadarTrack.Video) _videoSubscribers.Add(queue);
+            else
+            {
+                // A metadata stream that starts now gets a full document of the current targets; it
+                // must not be told about deletions that happened before it connected.
+                if (_metadataSubscribers.Count == 0) _metadataCursor = null;
+                _metadataSubscribers.Add(queue);
+            }
             if (_cts == null)
             {
                 _cts = new CancellationTokenSource();
@@ -105,8 +117,11 @@ public sealed class RadarSession
         bool stopped = false;
         lock (_gate)
         {
-            if (!_videoSubscribers.Remove(queue) && !_metadataSubscribers.Remove(queue)) return;
+            bool wasVideo = _videoSubscribers.Remove(queue);
+            bool wasMetadata = _metadataSubscribers.Remove(queue);
+            if (!wasVideo && !wasMetadata) return;
             queue.Complete();
+            if (wasMetadata && _metadataSubscribers.Count == 0) _metadataCursor = null;
             if (_videoSubscribers.Count == 0 && _metadataSubscribers.Count == 0 && !_stopped)
             {
                 _stopped = true;
@@ -197,33 +212,49 @@ public sealed class RadarSession
         var capture = _provider.Capture(world, now);
         var view = RadarViewRenderer.Render(world, capture, RadarMedia.Width, RadarMedia.Height);
 
+        // The renderer draws every target of the frame; its boxes only say where the markers landed.
         var boxes = new Dictionary<string, FrameBox>(view.Markers.Count, StringComparer.Ordinal);
-        foreach (var marker in view.Markers) boxes[marker.Object.Id] = marker.Box;
-
-        // The document and the client's idea of the scene contain the objects whose markers were
-        // actually drawn. An object that leaves the picture is deleted like one that left the world,
-        // and gets a fresh ObjectId if it comes back into view.
-        var active = new Dictionary<string, int>(boxes.Count, StringComparer.Ordinal);
-        var documentObjects = new List<RadarDocumentObject>(boxes.Count);
+        foreach (var marker in view.Markers)
+        {
+            if (!boxes.TryAdd(marker.Object.Id, marker.Box))
+                throw new InvalidOperationException($"Radar marker for object '{marker.Object.Id}' was drawn twice.");
+        }
         foreach (var truth in capture.Objects)
         {
-            if (!boxes.TryGetValue(truth.Id, out var box)) continue;
-            if (!_ids.TryGetValue(truth.Id, out int id)) id = _nextId++;
-            active[truth.Id] = id;
-            documentObjects.Add(new RadarDocumentObject(id, truth, box));
+            if (!boxes.ContainsKey(truth.Id))
+                throw new InvalidOperationException($"Radar view has no marker for object '{truth.Id}'.");
         }
-        var deleted = new List<GroundTruthDeletion>();
-        foreach (var (uuid, id) in _ids)
-            if (!active.ContainsKey(uuid)) deleted.Add(new GroundTruthDeletion(uuid, id));
-        _ids = active;
+
+        var documentObjects = new List<RadarDocumentObject>(capture.Objects.Count);
+        IReadOnlyList<GroundTruthDeletion> deleted = [];
+        if (needMetadata)
+        {
+            long since;
+            lock (_gate)
+            {
+                _metadataCursor ??= _targets.Version;
+                since = _metadataCursor.Value;
+            }
+            var targets = _targets.Observe(world, since);
+            lock (_gate)
+            {
+                if (_metadataCursor is not null) _metadataCursor = targets.Version;
+            }
+            deleted = targets.Deletions;
+            foreach (var truth in capture.Objects)
+            {
+                if (!targets.ObjectIds.TryGetValue(truth.Id, out int id))
+                    throw new InvalidOperationException($"World object '{truth.Id}' has no target id in the active world.");
+                documentObjects.Add(new RadarDocumentObject(id, truth, boxes[truth.Id]));
+            }
+        }
 
         byte[]? jpeg = needVideo ? JpegEncoder.Encode(view.Frame, RadarMedia.Quality) : null;
         byte[]? metadata = null;
         if (needMetadata)
         {
             // The frame carries the deletions beside the current objects; both go into one document.
-            capture = capture with { Deleted = deleted };
-            metadata = MetadataDocument.WriteRadar(now, documentObjects, capture.Deleted);
+            metadata = MetadataDocument.WriteRadar(now, documentObjects, deleted);
         }
         bool synchronize = Interlocked.Exchange(ref _synchronizationPoint, 0) != 0;
         var frame = new RadarFrame(now, captureTimestamp, jpeg, metadata, documentObjects.Count, deleted.Count, synchronize);
@@ -240,8 +271,7 @@ public sealed class RadarSession
 
     private void ResetStateLocked()
     {
-        _ids = new Dictionary<string, int>(StringComparer.Ordinal);
-        _nextId = 1;
+        _metadataCursor = null;
         Interlocked.Exchange(ref _synchronizationPoint, 0);
     }
 

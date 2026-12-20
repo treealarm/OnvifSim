@@ -422,8 +422,8 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
             var position = RadarTestSupport.GroundTruthOf(radarObject).Element(RadarTestSupport.Ons + "Position")!;
             Assert.InRange(MathF.Abs(Attr(position, "x") - sighting.Pose.X), 0, tolerance);
             Assert.InRange(MathF.Abs(Attr(position, "z") - sighting.Pose.Z), 0, tolerance);
-            Assert.Equal(int.Parse(cameraObject.Attribute("ObjectId")!.Value, CultureInfo.InvariantCulture),
-                int.Parse(radarObject.Attribute("ObjectId")!.Value, CultureInfo.InvariantCulture));
+            // The radar gives the target its world-registry id; the camera tracker numbers its own view.
+            Assert.True(int.Parse(radarObject.Attribute("ObjectId")!.Value, CultureInfo.InvariantCulture) > 0);
         }
         finally
         {
@@ -454,6 +454,27 @@ public class RadarStreamsTests(SimFactory factory) : IClassFixture<SimFactory>
         Assert.InRange(MathF.Abs(Attr(orientation, "yaw") - truth.Orientation.Yaw), 0, 0.01f);
         Assert.InRange(MathF.Abs(Attr(orientation, "pitch") - truth.Orientation.Pitch), 0, 0.01f);
         Assert.InRange(MathF.Abs(Attr(orientation, "roll") - truth.Orientation.Roll), 0, 0.01f);
+        var trueHeading = RadarTestSupport.GroundTruthOf(obj).Element(RadarTestSupport.Ons + "TrueHeading")!;
+        Assert.Equal("deg", trueHeading.Attribute("unit")!.Value);
+        Assert.Equal("trueNorth", trueHeading.Attribute("reference")!.Value);
+        Assert.InRange(MathF.Abs(AngleDelta(float.Parse(trueHeading.Value, CultureInfo.InvariantCulture), truth.TrueHeading)), 0, 0.01f);
+        var height = RadarTestSupport.GroundTruthOf(obj).Element(RadarTestSupport.Ons + "HeightAboveGround")!;
+        Assert.Equal("m", height.Attribute("unit")!.Value);
+        Assert.InRange(MathF.Abs(float.Parse(height.Value, CultureInfo.InvariantCulture) - truth.HeightAboveGround), 0, 0.01f);
+        var vertical = RadarTestSupport.GroundTruthOf(obj).Element(RadarTestSupport.Ons + "VerticalSpeed")!;
+        Assert.Equal("m/s", vertical.Attribute("unit")!.Value);
+        Assert.InRange(MathF.Abs(float.Parse(vertical.Value, CultureInfo.InvariantCulture) - truth.VerticalSpeed), 0, 0.01f);
+        var course = RadarTestSupport.GroundTruthOf(obj).Element(RadarTestSupport.Ons + "CourseOverGround");
+        if (truth.CourseOverGround is { } expectedCourse)
+        {
+            Assert.NotNull(course);
+            Assert.Equal("trueNorth", course!.Attribute("reference")!.Value);
+            Assert.InRange(MathF.Abs(AngleDelta(float.Parse(course.Value, CultureInfo.InvariantCulture), expectedCourse)), 0, 0.01f);
+        }
+        else
+        {
+            Assert.Null(course);
+        }
 
         var geo = appearance.Element(RadarTestSupport.Tt + "GeoLocation")!;
         Assert.InRange(Math.Abs(DoubleAttr(geo, "lat") - truth.Geo.Latitude), 0, 1e-6);

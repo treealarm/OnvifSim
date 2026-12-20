@@ -85,7 +85,10 @@ public static class RadarViewRenderer
                 GroundTruthClass.Vehicle => DrawOriented(image, obj, projection, sx, sy, VehicleColor),
                 _ => DrawOriented(image, obj, projection, sx, sy, AircraftColor),
             };
-            if (pixels is not { } box) continue;
+            // Every object in the frame must be visible: a marker that cannot be drawn is a renderer
+            // defect, never a reason to leave a target out of the picture or the metadata.
+            if (pixels is not { } box)
+                throw new InvalidOperationException($"The radar marker for object '{obj.Id}' could not be drawn in the {width}x{height} frame.");
             if (obj.Direction?.Yaw is { } yaw) DrawDirection(image, sx, sy, yaw);
             markers.Add(new RadarMarker(obj, projection.ToFrameBox(box.MinX, box.MinY, box.MaxX, box.MaxY)));
         }

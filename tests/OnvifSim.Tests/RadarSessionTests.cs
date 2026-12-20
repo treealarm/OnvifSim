@@ -11,8 +11,8 @@ using OnvifSim.World;
 namespace OnvifSim.Tests;
 
 // One producer per radar: a session starts with the first subscriber of either track, ticks once per
-// frame, gives ObjectIds that are never reused while it lives, carries the session-wide
-// SetSynchronizationPoint flag, and stops cleanly so a new subscriber gets a fresh session.
+// frame, carries the session-wide SetSynchronizationPoint flag and stops cleanly when the last
+// subscriber leaves. ObjectIds belong to the world's target registry and survive session pauses.
 public class RadarSessionTests
 {
     private const string RadarId = "radar1";
@@ -39,7 +39,8 @@ public class RadarSessionTests
         var scene = new SceneState(store);
         var time = new FakeTimeProvider(Start);
         var provider = new GroundTruthProvider();
-        var manager = new RadarSessionManager(scene, provider, time, store, NullLoggerFactory.Instance);
+        var targets = new RadarTargetRegistry(store);
+        var manager = new RadarSessionManager(scene, provider, targets, time, store, NullLoggerFactory.Instance);
         return (store, provider, time, manager);
     }
 
@@ -164,22 +165,31 @@ public class RadarSessionTests
     }
 
     [Fact]
-    public async Task LastSubscriberLeavingStopsTheSession_AndTheNextSubscriberStartsAFreshOne()
+    public async Task PausedStream_StopsTheSession_ButKeepsObjectIdsAcrossSubscribers()
     {
         using var dir = new TempDir();
-        var (_, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
+        var (store, _, time, manager) = CreateSim(dir, w =>
+        {
+            w.Walkers.Add(Walker(RadarTestSupport.PersonId));
+            w.Walkers.Add(Walker(SecondPersonId, 5, 5));
+        });
 
         var first = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
         Assert.Equal(1, manager.ActiveSessionCount);
         var firstFrame = await FirstFrameAsync(first);
-        Assert.Equal(1, ObjectIds(XmlFrame(firstFrame))[RadarTestSupport.PersonId]);
+        var ids = ObjectIds(XmlFrame(firstFrame));
+        Assert.Equal([1, 2], ids.Values.Order());
         first.Dispose();
         Assert.Equal(0, manager.ActiveSessionCount);
 
+        // An object added while nobody watches continues the world's counter; existing ids stay.
+        store.Update(w => w.Walkers.Add(Walker("walker-3", -5, -5)));
         using var second = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
         Assert.Equal(1, manager.ActiveSessionCount);
-        var newSessionFrame = await FirstFrameAsync(second);
-        Assert.Equal(1, ObjectIds(XmlFrame(newSessionFrame))[RadarTestSupport.PersonId]);
+        var secondFrame = ObjectIds(XmlFrame(await FirstFrameAsync(second)));
+        Assert.Equal(ids[RadarTestSupport.PersonId], secondFrame[RadarTestSupport.PersonId]);
+        Assert.Equal(ids[SecondPersonId], secondFrame[SecondPersonId]);
+        Assert.Equal(3, secondFrame["walker-3"]);
 
         // One loop: advancing the clock once gives one frame, and no second frame arrives until the
         // clock advances again.
@@ -285,29 +295,50 @@ public class RadarSessionTests
     }
 
     [Fact]
-    public async Task AnObjectLeavingThePicture_IsDeleted_AndGetsAFreshIdWhenItReturns()
+    public async Task OverlappingMarkers_StayInTheDocumentWithDistinctIds()
     {
         using var dir = new TempDir();
-        var (store, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
+        var (_, _, time, manager) = CreateSim(dir, w =>
+        {
+            w.Walkers.Add(Walker(RadarTestSupport.PersonId, 0, 0));
+            w.Walkers.Add(Walker(SecondPersonId, 0, 0));
+        });
         using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
         var first = ObjectIds(XmlFrame(await FirstFrameAsync(subscription)));
-        int originalId = first[RadarTestSupport.PersonId];
+        Assert.Equal([1, 2], first.Values.Order());
+        Assert.Equal(2, first.Count);
 
-        // Still in the world, but far outside the rendered terrain and so outside the picture.
-        store.Update(w => w.Walkers.Single(walker => walker.Id == RadarTestSupport.PersonId).Route =
-            [new GroundPoint(1000, 0), new GroundPoint(1000, 0)]);
-        var left = (await NextTickAsync(time, subscription))[0];
-        var leftDocument = XmlFrame(left);
-        Assert.Empty(ObjectIds(leftDocument));
-        var deleted = Assert.Single(leftDocument.Element(RadarTestSupport.Tt + "ObjectTree")!.Elements(RadarTestSupport.Tt + "Delete"));
-        Assert.Equal(RadarTestSupport.PersonId, deleted.Attribute("UUID")!.Value);
-        Assert.Equal(originalId.ToString(), deleted.Attribute("ObjectId")!.Value);
+        var next = ObjectIds(XmlFrame((await NextTickAsync(time, subscription))[0]));
+        Assert.Equal(first, next);
+    }
 
-        // Back in view: the same world UUID returns with a new ObjectId, never the deleted one.
-        store.Update(w => w.Walkers.Single(walker => walker.Id == RadarTestSupport.PersonId).Route =
-            [new GroundPoint(0, 0), new GroundPoint(20, 0)]);
-        var returned = ObjectIds(XmlFrame((await NextTickAsync(time, subscription))[0]));
-        Assert.NotEqual(originalId, returned[RadarTestSupport.PersonId]);
+    [Fact]
+    public async Task WholeWorldReplacement_StartsANewIdPeriod_AndServesTheFullDocument()
+    {
+        using var dir = new TempDir();
+        var (store, _, _, manager) = CreateSim(dir, w =>
+        {
+            w.Walkers.Add(Walker(RadarTestSupport.PersonId));
+            w.Walkers.Add(Walker(SecondPersonId, 5, 5));
+        });
+        var old = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        Assert.Equal([1, 2], ObjectIds(XmlFrame(await FirstFrameAsync(old))).Values.Order());
+        old.Dispose();
+
+        var replacement = new WorldModel
+        {
+            Geo = new GeoModel { Latitude = 39.2, Longitude = -77.35, Elevation = 10 },
+            Terrain = new TerrainModel { Size = WorldSize, Resolution = 1, Heights = [0, 0, 0, 0] },
+        };
+        replacement.Radars.Add(new RadarModel { Id = RadarId, Name = RadarName });
+        replacement.Walkers.Add(Walker(SecondPersonId, 2, 2));
+        store.Replace(replacement);
+
+        using var fresh = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        var frame = ObjectIds(XmlFrame(await FirstFrameAsync(fresh)));
+        // Same world id, new period: the counter starts again from one.
+        Assert.Equal(1, frame[SecondPersonId]);
+        Assert.Single(frame);
     }
 
     // Element and attribute names, recursively, without values: the shape a client reads.
