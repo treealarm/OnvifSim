@@ -290,16 +290,16 @@ public static partial class WorldValidation
             $"Camera {id}: recording retention {camera.RecordingRetentionHours} h is outside 1..8760 (a year).");
 
         var video = camera.Video;
-        CheckVideoSize(id, "JPEG", video.Width, video.Height);
-        CheckRange(id, "JPEG frame rate", video.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
-        CheckRange(id, "JPEG quality", video.Quality, CameraMedia.MinQuality, CameraMedia.MaxQuality);
+        CheckVideoSize($"Camera {id}", "JPEG", video.Width, video.Height);
+        CheckRange($"Camera {id}", "JPEG frame rate", video.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
+        CheckRange($"Camera {id}", "JPEG quality", video.Quality, CameraMedia.MinQuality, CameraMedia.MaxQuality);
         Require(video.Rotate is 0 or 90 or 180 or 270, $"Camera {id}: picture rotation {video.Rotate} is not 0, 90, 180 or 270.");
 
         var h264 = camera.H264;
-        CheckVideoSize(id, "H.264", h264.Width, h264.Height);
-        CheckRange(id, "H.264 frame rate", h264.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
-        CheckRange(id, "H.264 bitrate", h264.BitrateKbps, CameraMedia.MinBitrateKbps, CameraMedia.MaxBitrateKbps);
-        CheckRange(id, "H.264 GOV length", h264.GovLength, CameraMedia.MinGovLength, CameraMedia.MaxGovLength);
+        CheckVideoSize($"Camera {id}", "H.264", h264.Width, h264.Height);
+        CheckRange($"Camera {id}", "H.264 frame rate", h264.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
+        CheckRange($"Camera {id}", "H.264 bitrate", h264.BitrateKbps, CameraMedia.MinBitrateKbps, CameraMedia.MaxBitrateKbps);
+        CheckRange($"Camera {id}", "H.264 GOV length", h264.GovLength, CameraMedia.MinGovLength, CameraMedia.MaxGovLength);
 
         var imaging = camera.Imaging;
         Require(new[] { imaging.Brightness, imaging.Contrast, imaging.ColorSaturation }.All(v => v is >= 0 and <= 100),
@@ -505,18 +505,30 @@ public static partial class WorldValidation
             RequireUnique(streams.Select(s => s.Token), $"Camera {camera.Id}: stream token");
             foreach (var stream in streams)
             {
-                CheckStream(camera, stream);
+                CheckStream($"Camera {camera.Id}", stream, allowRotation: true);
                 ClaimPath(paths, stream.Path, $"Camera {camera.Id}: stream {stream.Token}");
             }
             ClaimPath(paths, CameraStreamsModel.ReplayPath(camera), $"Camera {camera.Id}: replay");
         }
         foreach (var radar in world.Radars)
-            ClaimPath(paths, DeviceEndpoints.RadarPath(radar), $"Radar {radar.Id}");
+        {
+            var streams = RadarStreamsModel.Effective(radar);
+            Require(streams.Count is >= 1 and <= RadarStreamsModel.MaxStreams,
+                $"Radar {radar.Id}: a radar needs 1..{RadarStreamsModel.MaxStreams} streams, got {streams.Count}.");
+            RequireUnique(streams.Select(s => s.Token), $"Radar {radar.Id}: stream token");
+            Require(streams.Any(stream => stream.Codec == StreamCodec.Jpeg),
+                $"Radar {radar.Id}: at least one JPEG stream is required.");
+            foreach (var stream in streams)
+            {
+                CheckStream($"Radar {radar.Id}", stream, allowRotation: false);
+                ClaimPath(paths, stream.Path, $"Radar {radar.Id}: stream {stream.Token}");
+            }
+        }
     }
 
-    private static void CheckStream(CameraModel camera, StreamModel stream)
+    private static void CheckStream(string owner, StreamModel stream, bool allowRotation)
     {
-        string where = $"Camera {camera.Id}, stream '{stream.Token}'";
+        string where = $"{owner}, stream '{stream.Token}'";
         Require(StreamTokenPattern().IsMatch(stream.Token), $"{where}: the token must look like Profile_1.");
         Require(stream.Name.Length is >= 1 and <= 64, $"{where}: the name must be 1..64 characters.");
         Require(stream.Path.Length <= MaxStreamPathLength && StreamPathPattern().IsMatch(stream.Path),
@@ -524,20 +536,22 @@ public static partial class WorldValidation
         string last = stream.Path.Split('/')[^1];
         Require(!last.Equals("track1", StringComparison.OrdinalIgnoreCase) && !last.Equals("track2", StringComparison.OrdinalIgnoreCase),
             $"{where}: a stream path cannot end in track1 or track2, which name RTSP tracks.");
+        if (!allowRotation && stream.Video is { Rotate: not 0 })
+            Require(false, $"{where}: a radar has no picture rotation, so rotate must be 0.");
         switch (stream.Codec)
         {
             case StreamCodec.Jpeg:
                 Require(stream.Video != null, $"{where}: a JPEG stream needs Video settings.");
-                CheckVideoSize(camera.Id, $"{where} (JPEG)", stream.Video!.Width, stream.Video.Height);
-                CheckRange(camera.Id, $"{where} JPEG frame rate", stream.Video.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
-                CheckRange(camera.Id, $"{where} JPEG quality", stream.Video.Quality, CameraMedia.MinQuality, CameraMedia.MaxQuality);
+                CheckVideoSize(owner, $"{where} (JPEG)", stream.Video!.Width, stream.Video.Height);
+                CheckRange(owner, $"{where} JPEG frame rate", stream.Video.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
+                CheckRange(owner, $"{where} JPEG quality", stream.Video.Quality, CameraMedia.MinQuality, CameraMedia.MaxQuality);
                 break;
             case StreamCodec.H264:
                 Require(stream.H264 != null, $"{where}: an H.264 stream needs H264 settings.");
-                CheckVideoSize(camera.Id, $"{where} (H.264)", stream.H264!.Width, stream.H264.Height);
-                CheckRange(camera.Id, $"{where} H.264 frame rate", stream.H264.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
-                CheckRange(camera.Id, $"{where} H.264 bitrate", stream.H264.BitrateKbps, CameraMedia.MinBitrateKbps, CameraMedia.MaxBitrateKbps);
-                CheckRange(camera.Id, $"{where} H.264 GOV length", stream.H264.GovLength, CameraMedia.MinGovLength, CameraMedia.MaxGovLength);
+                CheckVideoSize(owner, $"{where} (H.264)", stream.H264!.Width, stream.H264.Height);
+                CheckRange(owner, $"{where} H.264 frame rate", stream.H264.Fps, CameraMedia.MinFrameRate, CameraMedia.MaxFrameRate);
+                CheckRange(owner, $"{where} H.264 bitrate", stream.H264.BitrateKbps, CameraMedia.MinBitrateKbps, CameraMedia.MaxBitrateKbps);
+                CheckRange(owner, $"{where} H.264 GOV length", stream.H264.GovLength, CameraMedia.MinGovLength, CameraMedia.MaxGovLength);
                 break;
             default:
                 throw new InvalidWorldException($"{where}: unknown codec {stream.Codec}.");
@@ -610,14 +624,14 @@ public static partial class WorldValidation
 
     private static string Describe(string address, int port) => address == "*" ? $"*:{port}" : $"{address}:{port}";
 
-    private static void CheckVideoSize(string id, string stream, int width, int height)
+    private static void CheckVideoSize(string owner, string stream, int width, int height)
     {
         Require(width is >= MinVideoSide and <= MaxVideoSide && height is >= MinVideoSide and <= MaxVideoSide && width % 8 == 0 && height % 8 == 0,
-            $"Camera {id}: {stream} size {width}x{height} must be multiples of 8 within {MinVideoSide}..{MaxVideoSide}.");
+            $"{owner}: {stream} size {width}x{height} must be multiples of 8 within {MinVideoSide}..{MaxVideoSide}.");
     }
 
-    private static void CheckRange(string id, string what, int value, int min, int max) =>
-        Require(value >= min && value <= max, $"Camera {id}: {what} {value} is outside {min}..{max}.");
+    private static void CheckRange(string owner, string what, int value, int min, int max) =>
+        Require(value >= min && value <= max, $"{owner}: {what} {value} is outside {min}..{max}.");
 
     private static void RequireUnique(IEnumerable<string> values, string what)
     {

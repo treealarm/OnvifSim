@@ -262,10 +262,27 @@ public static class EditorApi
                 })
                 : Results.NotFound());
 
-        app.MapPut("/api/radars/{id}", (string id, RadarModel radar, WorldStore store, SimOptions options) =>
+        app.MapPut("/api/radars/{id}", (string id, JsonElement body, WorldStore store, SimOptions options) =>
         {
+            RadarModel? radar;
+            try
+            {
+                radar = body.Deserialize<RadarModel>(WorldStore.Json);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid(new InvalidWorldException($"Radar {id}: the request cannot be read: {ex.Message}"));
+            }
+            if (radar == null) return Invalid(new InvalidWorldException($"Radar {id}: the request has no radar."));
             radar.Id = id;
-            return Change(store, options, world => Upsert(world.Radars, radar, r => SameId(r.Id, id)));
+            return Change(store, options, world =>
+            {
+                var stored = world.Radars.FirstOrDefault(r => SameId(r.Id, id));
+                // An editor too old to know about streams leaves the field out; it must not erase
+                // them. An explicit null clears the list back to the legacy stream.
+                if (stored?.Streams != null && !HasProperty(body, "streams")) radar.Streams = stored.Streams;
+                Upsert(world.Radars, radar, r => SameId(r.Id, id));
+            });
         });
 
         app.MapDelete("/api/radars/{id}", (string id, WorldStore store, SimOptions options) =>
@@ -626,6 +643,12 @@ public static class EditorApi
     }
 
     private static bool SameId(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    // Whether a JSON object names a property, ignoring case as the world serializer does. A missing
+    // property and an explicit null mean different things to an update from an older editor.
+    private static bool HasProperty(JsonElement body, string name) =>
+        body.ValueKind == JsonValueKind.Object &&
+        body.EnumerateObject().Any(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase));
 
     // What the editor keeps in sync with: the world whenever it changes ("world"), the ONVIF ports and
     // streams on offer ("status") and where the PTZ heads point while they move ("ptz"). Each comes

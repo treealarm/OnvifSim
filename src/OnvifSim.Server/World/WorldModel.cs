@@ -339,6 +339,10 @@ public sealed class RadarModel
     public int RtspPort { get; set; }
     // Accounts the radar accepts on RTSP (and on ONVIF). No users: the radar asks for no credentials.
     public List<UserModel> Users { get; set; } = [];
+    // The radar's video streams, each an ONVIF profile, of the same kind a camera uses. Null keeps
+    // the legacy single JPEG stream (RadarStreamsModel.Effective); an explicit empty list is invalid.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StreamModel>? Streams { get; set; }
     // Configurable discovery scopes; null keeps the default location scope, an empty list removes it.
     // The fixed scopes (Profile/M, type, hardware, name) are derived from the device and never stored.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

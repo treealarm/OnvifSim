@@ -15,8 +15,8 @@ namespace OnvifSim.Onvif.Services;
 // model and is read here.
 public static partial class RadarMedia
 {
-    public const string ProfileToken = "Profile_1";
-    public const string ProfileName = "Radar View";
+    public const string ProfileToken = RadarStreamsModel.DefaultToken;
+    public const string ProfileName = RadarStreamsModel.DefaultName;
     public const string VideoSourceToken = "VideoSource_1";
     public const string VideoSourceConfigurationToken = "VideoSourceConfig_1";
     public const string VideoEncoderToken = "VideoEncoder_1";
@@ -24,10 +24,10 @@ public static partial class RadarMedia
     public const string AnalyticsConfigurationToken = "VideoAnalytics_1";
     public const string SessionTimeout = "PT60S";
 
-    public const int Width = 1280;
-    public const int Height = 720;
-    public const int Fps = 10;
-    public const int Quality = 70;
+    public const int Width = RadarStreamsModel.DefaultWidth;
+    public const int Height = RadarStreamsModel.DefaultHeight;
+    public const int Fps = RadarStreamsModel.DefaultFps;
+    public const int Quality = RadarStreamsModel.DefaultQuality;
 
     // The configuration types the Radar View profile can carry, in the canonical order they appear.
     public static readonly string[] ProfileConfigurationTypes = ["VideoSource", "VideoEncoder", "Analytics", "Metadata"];
