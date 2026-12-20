@@ -5,13 +5,13 @@ using OnvifSim.World;
 
 namespace OnvifSim.Streaming;
 
-// The feeds of every camera stream, created lazily: one JPEG feed and, when ffmpeg is available, one
-// H.264 feed per stream. A camera's snapshot and its first JPEG stream share one frame renderer, so a
-// snapshot of a camera that is streaming costs nothing.
+// The common pipelines of every camera stream, created lazily: one JPEG pipeline and, when ffmpeg is
+// available, one H.264 pipeline per stream. A camera's snapshot and its first JPEG stream share the
+// pipeline and its frame renderer, so a snapshot and a preview or RTSP client see the same frames.
 public sealed class FeedManager
 {
-    private sealed record FeedEntry(CameraFeed Feed, string CameraId, string StreamToken);
-    private sealed record H264FeedEntry(H264Feed Feed, string CameraId, string StreamToken);
+    private sealed record FeedEntry(JpegStreamPipeline Feed, string CameraId, string StreamToken);
+    private sealed record H264FeedEntry(H264StreamPipeline Feed, string CameraId, string StreamToken);
 
     private readonly SceneState _scene;
     private readonly PtzSimulator _ptz;
@@ -28,53 +28,59 @@ public sealed class FeedManager
         _ptz = ptz;
         _h264 = h264;
         _time = time;
-        _logger = loggers.CreateLogger<CameraFeed>();
+        _logger = loggers.CreateLogger<VideoStreamPipeline>();
         store.Changed += Prune;
     }
 
     public bool H264Available => _h264.IsAvailable;
 
-    public CameraFeed? Get(string cameraId, string streamToken)
+    public JpegStreamPipeline? Get(string cameraId, string streamToken)
     {
         if (FindStream(cameraId, streamToken, StreamCodec.Jpeg) == null) return null;
         var key = KeyOf(cameraId, streamToken);
-        return _feeds.GetOrAdd(key, _ => new FeedEntry(
-            new CameraFeed(cameraId, streamToken, _scene, RendererOf(cameraId, streamToken), _ptz, _logger), cameraId, streamToken)).Feed;
+        return _feeds.GetOrAdd(key, _ =>
+        {
+            var source = new CameraFrameSource(cameraId, streamToken, StreamCodec.Jpeg, _ptz, RendererOf(cameraId, streamToken));
+            return new FeedEntry(new JpegStreamPipeline(cameraId, streamToken, _scene, source, _time, _logger), cameraId, streamToken);
+        }).Feed;
     }
 
-    public H264Feed? GetH264(string cameraId, string streamToken)
+    public H264StreamPipeline? GetH264(string cameraId, string streamToken)
     {
         if (_h264.FfmpegPath is not { } ffmpeg || FindStream(cameraId, streamToken, StreamCodec.H264) == null) return null;
         var key = KeyOf(cameraId, streamToken);
-        return _h264Feeds.GetOrAdd(key, _ => new H264FeedEntry(
-            new H264Feed(cameraId, streamToken, _scene, _ptz, new CachingFrameRenderer(_time, _ptz.StateOf), ffmpeg, _logger),
-            cameraId, streamToken)).Feed;
+        return _h264Feeds.GetOrAdd(key, _ =>
+        {
+            // Each H.264 stream has its own renderer because its size is set independently of JPEG.
+            var renderer = new CachingFrameRenderer(_time, _ptz.StateOf);
+            var source = new CameraFrameSource(cameraId, streamToken, StreamCodec.H264, _ptz, renderer);
+            return new H264FeedEntry(
+                new H264StreamPipeline(cameraId, streamToken, _scene, source, ffmpeg, _time, _logger), cameraId, streamToken);
+        }).Feed;
     }
 
-    // The camera's snapshot is its first JPEG stream, the one its snapshot and MJPEG preview show.
+    // The camera's snapshot is its first JPEG stream, through that stream's pipeline and source.
     public byte[]? Snapshot(string cameraId)
     {
         var snap = _scene.Current;
         var camera = FindCamera(snap.World, cameraId);
-        var stream = camera == null ? null : FirstJpegStream(camera);
-        return camera == null || stream == null
-            ? null
-            : RendererOf(camera.Id, stream.Token).Render(snap, camera, _ptz.PositionOf(camera), CameraStreamsModel.VideoOf(camera, stream));
+        var stream = camera == null ? null : CameraStreamsModel.Effective(camera).FirstOrDefault(s => s.Codec == StreamCodec.Jpeg);
+        return camera == null || stream == null ? null : Get(camera.Id, stream.Token)?.SnapshotJpeg();
     }
 
-    // The Motion JPEG feed of the camera's first JPEG stream, for its preview.
-    public CameraFeed? Preview(string cameraId)
+    // The Motion JPEG pipeline of the camera's first JPEG stream, for its preview.
+    public JpegStreamPipeline? Preview(string cameraId)
     {
         var camera = FindCamera(_scene.Current.World, cameraId);
-        var stream = camera == null ? null : FirstJpegStream(camera);
+        var stream = camera == null ? null : CameraStreamsModel.Effective(camera).FirstOrDefault(s => s.Codec == StreamCodec.Jpeg);
         return camera == null || stream == null ? null : Get(camera.Id, stream.Token);
     }
 
     public CachingFrameRenderer RendererOf(string cameraId, string streamToken) =>
         _renderers.GetOrAdd(KeyOf(cameraId, streamToken), _ => new CachingFrameRenderer(_time, _ptz.StateOf));
 
-    // A stream that leaves the world takes its feed with it; a stream added again under the same token
-    // starts a fresh one instead of finding the old loop asleep.
+    // A stream that leaves the world takes its pipeline with it; a stream added again under the same
+    // token starts a fresh one instead of finding the old loop asleep.
     private void Prune(WorldModel world)
     {
         foreach (var (key, entry) in _feeds)
@@ -97,9 +103,6 @@ public sealed class FeedManager
         var stream = camera == null ? null : CameraStreamsModel.Find(camera, streamToken);
         return stream != null && stream.Codec == codec ? stream : null;
     }
-
-    private static StreamModel? FirstJpegStream(CameraModel camera) =>
-        CameraStreamsModel.Effective(camera).FirstOrDefault(stream => stream.Codec == StreamCodec.Jpeg);
 
     private static CameraModel? FindCamera(WorldModel world, string cameraId) =>
         world.Cameras.FirstOrDefault(c => string.Equals(c.Id, cameraId, StringComparison.OrdinalIgnoreCase));

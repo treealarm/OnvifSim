@@ -151,7 +151,7 @@ public sealed class CameraStreams(
         new(MetadataTrackName, "application", MetadataPacketizer.PayloadType, MetadataPacketizer.EncodingName, (sender, cancellationToken) =>
             SendRadarMetadataAsync(radarId, sender, cancellationToken));
 
-    private static async Task SendJpegAsync(CameraFeed feed, RtpSender sender, CancellationToken cancellationToken)
+    private static async Task SendJpegAsync(JpegStreamPipeline feed, RtpSender sender, CancellationToken cancellationToken)
     {
         using var subscription = feed.Subscribe();
         var batch = new RtpPacketBatch();
@@ -163,7 +163,7 @@ public sealed class CameraStreams(
         }
     }
 
-    private static async Task SendH264Async(H264Feed feed, RtpSender sender, CancellationToken cancellationToken)
+    private static async Task SendH264Async(H264StreamPipeline feed, RtpSender sender, CancellationToken cancellationToken)
     {
         using var subscription = feed.Subscribe();
         var batch = new RtpPacketBatch();
