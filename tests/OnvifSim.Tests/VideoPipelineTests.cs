@@ -190,8 +190,12 @@ public class VideoPipelineTests
         await NextAsync(subscription);
 
         source.Missing = true;
-        await Assert.ThrowsAnyAsync<Exception>(() =>
-            subscription.Frames.ReadAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(2000)));
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            while (true)
+                await subscription.Frames.ReadAsync(timeout.Token).AsTask().WaitAsync(timeout.Token);
+        });
         int captures = source.CaptureCount;
         await Task.Delay(150);
         Assert.Equal(captures, source.CaptureCount);

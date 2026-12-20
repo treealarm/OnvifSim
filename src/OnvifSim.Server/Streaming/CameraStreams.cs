@@ -20,8 +20,8 @@ namespace OnvifSim.Streaming;
 // recording (ReplayStreams). A stream is served only on its device's RTSP listener. Only the device's
 // users may play them, and nobody while a camera's network is down.
 public sealed class CameraStreams(
-    SceneState scene, FeedManager feeds, AnalyticsManager analytics, RadarSessionManager radarSessions, RadarEventStream radarEvents,
-    ReplayStreams replay, CameraNetwork network, HttpAuthenticator authenticator, RtspEndpoints endpoints)
+    SceneState scene, FeedManager feeds, RadarFeedManager radarFeeds, AnalyticsManager analytics, RadarSessionManager radarSessions,
+    RadarEventStream radarEvents, ReplayStreams replay, CameraNetwork network, HttpAuthenticator authenticator, RtspEndpoints endpoints)
     : IRtspMediaSource
 {
     private const string VideoTrackName = "track1";
@@ -44,11 +44,13 @@ public sealed class CameraStreams(
         if (Resolve(path, localPort) is not { } resolved) return null;
         if (resolved.Radar is { } radar)
         {
+            if (resolved.Stream is not { } radarStream) return null;
+            if (radarStream.Codec == StreamCodec.H264 && !radarFeeds.H264Available) return null;
             // The profile's configuration set decides the stream: no VideoEncoder means no video track,
             // no Metadata means no metadata track.
             var tracks = new List<RtspTrack>();
-            if (RadarMedia.SendsVideo(radar)) tracks.Add(RadarVideoTrack(radar.Id));
-            if (RadarMedia.HasConfiguration(radar, "Metadata")) tracks.Add(RadarMetadataTrack(radar.Id));
+            if (RadarMedia.SendsVideo(radar)) tracks.Add(RadarVideoTrack(radar, radarStream));
+            if (RadarMedia.HasConfiguration(radar, "Metadata")) tracks.Add(RadarMetadataTrack(radar.Id, radarStream.Token));
             return tracks.Count == 0 ? null : new RtspMedia(DisplayName(radar), tracks);
         }
         var camera = resolved.Camera!;
@@ -98,8 +100,9 @@ public sealed class CameraStreams(
         foreach (var radar in world.Radars)
         {
             if (endpoints.PortOf(radar.Id) != localPort) continue;
-            if (string.Equals(text, DeviceEndpoints.RadarPath(radar), StringComparison.OrdinalIgnoreCase))
-                return new Resolved(null, radar, null, false);
+            var stream = RadarStreamsModel.Effective(radar)
+                .FirstOrDefault(candidate => string.Equals(candidate.Path, text, StringComparison.OrdinalIgnoreCase));
+            if (stream != null) return new Resolved(null, radar, stream, false);
         }
         return null;
     }
@@ -138,18 +141,35 @@ public sealed class CameraStreams(
         new(MetadataTrackName, "application", MetadataPacketizer.PayloadType, MetadataPacketizer.EncodingName, (sender, cancellationToken) =>
             analytics.Get(cameraId) is { } camera ? SendMetadataAsync(camera, sender, cancellationToken) : Task.CompletedTask);
 
-    // A radar has one fixed synthetic JPEG stream and its ground-truth metadata track, from the same
-    // session and so the same ticks.
-    private RtspTrack RadarVideoTrack(string radarId) =>
-        new(VideoTrackName, "video", JpegPacketizer.PayloadType, "JPEG", (sender, cancellationToken) =>
-            SendRadarVideoAsync(radarId, sender, cancellationToken))
+    // A radar stream uses the same video pipelines and packetizers as a camera: JPEG or H.264, from
+    // the stream's current model settings.
+    private RtspTrack RadarVideoTrack(RadarModel radar, StreamModel stream)
+    {
+        if (stream.Codec == StreamCodec.Jpeg)
         {
-            FrameRate = RadarMedia.Fps,
-        };
+            var video = RadarStreamsModel.VideoOf(stream);
+            return new RtspTrack(VideoTrackName, "video", JpegPacketizer.PayloadType, "JPEG", (sender, cancellationToken) =>
+                radarFeeds.Get(radar.Id, stream.Token) is { } feed ? SendJpegAsync(feed, sender, cancellationToken) : Task.CompletedTask)
+            {
+                FrameRate = video.Fps,
+            };
+        }
 
-    private RtspTrack RadarMetadataTrack(string radarId) =>
+        var h264 = RadarStreamsModel.H264Of(stream);
+        var parameterSets = radarFeeds.GetH264(radar.Id, stream.Token)?.ParameterSetsFor(h264);
+        return new RtspTrack(VideoTrackName, "video", H264Packetizer.PayloadType, "H264", (sender, cancellationToken) =>
+            radarFeeds.GetH264(radar.Id, stream.Token) is { } feed ? SendH264Async(feed, sender, cancellationToken) : Task.CompletedTask)
+        {
+            FormatParameters = parameterSets is var (sps, pps)
+                ? H264Packetizer.FormatParameters(sps, pps)
+                : H264Packetizer.FormatParameters(DefaultProfileLevelId),
+            FrameRate = h264.Fps,
+        };
+    }
+
+    private RtspTrack RadarMetadataTrack(string radarId, string streamToken) =>
         new(MetadataTrackName, "application", MetadataPacketizer.PayloadType, MetadataPacketizer.EncodingName, (sender, cancellationToken) =>
-            SendRadarMetadataAsync(radarId, sender, cancellationToken));
+            SendRadarMetadataAsync(radarId, streamToken, sender, cancellationToken));
 
     private static async Task SendJpegAsync(JpegStreamPipeline feed, RtpSender sender, CancellationToken cancellationToken)
     {
@@ -207,32 +227,15 @@ public sealed class CameraStreams(
     private static bool HeadMoves(AnalyticsFrame frame) =>
         frame.Camera.Metadata.PtzStatus && frame.Ptz is { } head && (head.PanTiltMoving || head.ZoomMoving);
 
-    private async Task SendRadarVideoAsync(string radarId, RtpSender sender, CancellationToken cancellationToken)
-    {
-        if (radarSessions.Subscribe(radarId, RadarTrack.Video) is not { } subscription) return;
-        using (subscription)
-        {
-            var batch = new RtpPacketBatch();
-            await foreach (var frame in subscription.Frames.ReadAllAsync(cancellationToken))
-            {
-                if (frame.Jpeg is not { } jpeg) continue;
-                if (scene.FindRadar(radarId) is not { } radar || !RadarMedia.SendsVideo(radar)) continue;
-                batch.Clear();
-                JpegPacketizer.Packetize(sender.Stream, jpeg, frame.CaptureTimestamp, batch);
-                await sender.SendAsync(batch, cancellationToken);
-            }
-        }
-    }
-
     // A radar's metadata track carries ground-truth documents (when the profile has the Analytics
     // configuration and the metadata configuration's Analytics flag is on) and Media events (when the
     // configuration has Events and the event passes its topic filter). Ground-truth documents go out
-    // every tick while there are objects or deletions, the frame that removes the last object included,
-    // then only a heartbeat once a second; SetSynchronizationPoint sends the next document at once.
-    // Video and metadata of a tick share the capture timestamp, so both tracks are on the same timeline.
-    private async Task SendRadarMetadataAsync(string radarId, RtpSender sender, CancellationToken cancellationToken)
+    // every metadata tick while there are objects or deletions, the frame that removes the last object
+    // included, then only a heartbeat once a second; SetSynchronizationPoint sends the next document
+    // at once.
+    private async Task SendRadarMetadataAsync(string radarId, string streamToken, RtpSender sender, CancellationToken cancellationToken)
     {
-        if (radarSessions.Subscribe(radarId, RadarTrack.Metadata) is not { } subscription) return;
+        if (radarSessions.Subscribe(radarId, streamToken) is not { } subscription) return;
         using (subscription)
         using (var events = radarEvents.Subscribe(radarId))
         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -273,7 +276,7 @@ public sealed class CameraStreams(
         var lastSent = DateTimeOffset.MinValue;
         await foreach (var frame in frames.ReadAllAsync(cancellationToken))
         {
-            if (frame.Metadata is not { } document) continue;
+            var document = frame.Metadata;
             // A client may remove the Metadata/Analytics configurations or switch the metadata
             // configuration's analytics flag off over Media2; the track sends no ground truth while
             // analytics is off and resumes with the next full document.

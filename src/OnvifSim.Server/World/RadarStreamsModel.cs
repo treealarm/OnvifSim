@@ -44,6 +44,12 @@ public static class RadarStreamsModel
 
     public static bool IsVisible(StreamModel stream, bool hasH264) => VideoStreams.IsVisible(stream, hasH264);
 
+    // The frame size of a stream's video: its video encoder settings for either codec.
+    public static (int Width, int Height) ResolutionOf(StreamModel stream) =>
+        stream.Codec == StreamCodec.H264
+            ? (H264Of(stream).Width, H264Of(stream).Height)
+            : (VideoOf(stream).Width, VideoOf(stream).Height);
+
     public static List<StreamModel> VisibleStreams(RadarModel radar, bool hasH264) =>
         Effective(radar).Where(stream => IsVisible(stream, hasH264)).ToList();
 

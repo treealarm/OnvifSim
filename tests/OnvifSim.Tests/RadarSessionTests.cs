@@ -22,7 +22,7 @@ public class RadarSessionTests
     private const float WalkerSpeed = 1.4f;
     private static readonly DateTimeOffset Start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     // One radar frame at 10 fps: advancing by one period ticks the session exactly once.
-    private static readonly TimeSpan TickStep = TimeSpan.FromSeconds(1.0 / OnvifSim.Onvif.Services.RadarMedia.Fps);
+    private static readonly TimeSpan TickStep = RadarSession.MetadataInterval;
 
     private static (WorldStore Store, GroundTruthProvider Provider, FakeTimeProvider Time, RadarSessionManager Manager) CreateSim(
         TempDir dir, Action<WorldModel>? change = null, float worldSize = WorldSize)
@@ -65,14 +65,14 @@ public class RadarSessionTests
     }
 
     private static XElement XmlFrame(RadarFrame frame) =>
-        RadarTestSupport.FrameOf(XDocument.Parse(Encoding.UTF8.GetString(frame.Metadata!)));
+        RadarTestSupport.FrameOf(XDocument.Parse(Encoding.UTF8.GetString(frame.Metadata)));
 
     private static Dictionary<string, int> ObjectIds(XElement frame) =>
         frame.Elements(RadarTestSupport.Tt + "Object")
             .ToDictionary(o => o.Attribute("UUID")!.Value, o => int.Parse(o.Attribute("ObjectId")!.Value));
 
     [Fact]
-    public async Task FirstFrameIsImmediateAndFull_AndVideoAndMetadataShareOneTick()
+    public async Task FirstFrameIsImmediateAndFull_AndSubscribersShareOneTick()
     {
         using var dir = new TempDir();
         var (_, _, time, manager) = CreateSim(dir, w =>
@@ -81,30 +81,24 @@ public class RadarSessionTests
             w.Vehicles.Add(new VehicleModel { Id = RadarTestSupport.CarId, Route = [new GroundPoint(10, 0), new GroundPoint(20, 0)], Speed = 8 });
         });
 
-        using var metadata = manager.Subscribe(RadarId, RadarTrack.Metadata);
+        using var metadata = manager.Subscribe(RadarId)!;
         Assert.NotNull(metadata);
-        var first = await FirstFrameAsync(metadata!);
+        var first = await FirstFrameAsync(metadata);
         Assert.Equal(Start, first.UtcTime);
-        Assert.NotNull(first.Metadata);
-        Assert.Null(first.Jpeg); // only metadata is watched, so no video is encoded
         Assert.Equal(2, first.ObjectCount);
         Assert.Equal(0, first.DeleteCount);
         Assert.Equal(Start, RadarTestSupport.UtcTimeOf(XmlFrame(first)));
-        RadarTestSupport.ValidateAgainstSchema(first.Metadata!);
+        RadarTestSupport.ValidateAgainstSchema(first.Metadata);
 
-        using var video = manager.Subscribe(RadarId, RadarTrack.Video);
-        Assert.NotNull(video);
-        var frames = await NextTickAsync(time, metadata!, video!);
-        var metadataFrame = frames[0];
-        var videoFrame = frames[1];
-        Assert.Same(metadataFrame, videoFrame);
-        Assert.NotNull(metadataFrame.Jpeg);
-        Assert.NotNull(metadataFrame.Metadata);
-        Assert.Equal(metadataFrame.CaptureTimestamp, videoFrame.CaptureTimestamp);
-        Assert.Equal(metadataFrame.UtcTime, videoFrame.UtcTime);
-        Assert.Equal(metadataFrame.UtcTime, RadarTestSupport.UtcTimeOf(XmlFrame(metadataFrame)));
-        Assert.True(metadataFrame.CaptureTimestamp > first.CaptureTimestamp, "the second tick is later on the capture grid");
-        RadarTestSupport.ValidateAgainstSchema(metadataFrame.Metadata!);
+        using var second = manager.Subscribe(RadarId)!;
+        Assert.NotNull(second);
+        var frames = await NextTickAsync(time, metadata, second);
+        Assert.Same(frames[0], frames[1]);
+        Assert.Equal(frames[0].CaptureTimestamp, frames[1].CaptureTimestamp);
+        Assert.Equal(frames[0].UtcTime, frames[1].UtcTime);
+        Assert.Equal(Start + TickStep, frames[0].UtcTime);
+        Assert.True(frames[0].CaptureTimestamp > first.CaptureTimestamp, "the second tick is later than the first");
+        RadarTestSupport.ValidateAgainstSchema(frames[0].Metadata);
     }
 
     [Fact]
@@ -116,7 +110,7 @@ public class RadarSessionTests
             w.Walkers.Add(Walker(RadarTestSupport.PersonId));
             w.Walkers.Add(Walker(SecondPersonId, 5, 5));
         });
-        using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var subscription = manager.Subscribe(RadarId)!;
         var first = ObjectIds(XmlFrame(await FirstFrameAsync(subscription)));
         Assert.Equal([1, 2], first.Values.Order());
         Assert.Equal([RadarTestSupport.PersonId, SecondPersonId], first.Keys.Order());
@@ -146,8 +140,8 @@ public class RadarSessionTests
     {
         using var dir = new TempDir();
         var (_, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
-        using var first = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
-        using var second = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var first = manager.Subscribe(RadarId)!;
+        using var second = manager.Subscribe(RadarId)!;
         await FirstFrameAsync(first);
         await FirstFrameAsync(second);
 
@@ -174,7 +168,7 @@ public class RadarSessionTests
             w.Walkers.Add(Walker(SecondPersonId, 5, 5));
         });
 
-        var first = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        var first = manager.Subscribe(RadarId)!;
         Assert.Equal(1, manager.ActiveSessionCount);
         var firstFrame = await FirstFrameAsync(first);
         var ids = ObjectIds(XmlFrame(firstFrame));
@@ -184,7 +178,7 @@ public class RadarSessionTests
 
         // An object added while nobody watches continues the world's counter; existing ids stay.
         store.Update(w => w.Walkers.Add(Walker("walker-3", -5, -5)));
-        using var second = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var second = manager.Subscribe(RadarId)!;
         Assert.Equal(1, manager.ActiveSessionCount);
         var secondFrame = ObjectIds(XmlFrame(await FirstFrameAsync(second)));
         Assert.Equal(ids[RadarTestSupport.PersonId], secondFrame[RadarTestSupport.PersonId]);
@@ -211,7 +205,7 @@ public class RadarSessionTests
 
         for (int attempt = 0; attempt < 20; attempt++)
         {
-            using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata);
+            using var subscription = manager.Subscribe(RadarId);
             Assert.NotNull(subscription);
             Assert.Equal(1, manager.ActiveSessionCount);
             var frame = await FirstFrameAsync(subscription!);
@@ -225,7 +219,7 @@ public class RadarSessionTests
     {
         using var dir = new TempDir();
         var (store, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
-        var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        var subscription = manager.Subscribe(RadarId)!;
         await FirstFrameAsync(subscription);
 
         store.Update(w => w.Radars.Clear());
@@ -248,7 +242,7 @@ public class RadarSessionTests
             w.Walkers.Add(Walker(RadarTestSupport.PersonId, -10, 0));
             w.Vehicles.Add(new VehicleModel { Id = RadarTestSupport.CarId, Route = [new GroundPoint(10, 0), new GroundPoint(20, 0)], Speed = 8 });
         });
-        using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var subscription = manager.Subscribe(RadarId)!;
         var live = (await FirstFrameAsync(subscription)).Metadata!;
         RadarTestSupport.ValidateAgainstSchema(live);
 
@@ -275,15 +269,16 @@ public class RadarSessionTests
     {
         using var dir = new TempDir();
         var (store, _, time, manager) = CreateSim(dir, w => w.Walkers.Add(Walker(RadarTestSupport.PersonId)));
-        using var metadata = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var metadata = manager.Subscribe(RadarId)!;
         var first = ObjectIds(XmlFrame(await FirstFrameAsync(metadata)));
-        using var video = manager.Subscribe(RadarId, RadarTrack.Video)!;
 
         store.Update(w => w.Walkers.RemoveAll(w => w.Id == RadarTestSupport.PersonId));
         // Two ticks pass while the metadata subscriber reads nothing: the first frame has the deletion,
         // the second replaces it. The deletion must survive in the frame the subscriber finally reads.
-        await NextTickAsync(time, video);
-        await NextTickAsync(time, video);
+        await Task.Delay(50);
+        time.Advance(TickStep);
+        await Task.Delay(50);
+        time.Advance(TickStep);
 
         var frame = await FirstFrameAsync(metadata);
         Assert.Equal(1, frame.DeleteCount);
@@ -303,7 +298,7 @@ public class RadarSessionTests
             w.Walkers.Add(Walker(RadarTestSupport.PersonId, 0, 0));
             w.Walkers.Add(Walker(SecondPersonId, 0, 0));
         });
-        using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var subscription = manager.Subscribe(RadarId)!;
         var first = ObjectIds(XmlFrame(await FirstFrameAsync(subscription)));
         Assert.Equal([1, 2], first.Values.Order());
         Assert.Equal(2, first.Count);
@@ -325,7 +320,7 @@ public class RadarSessionTests
                 Speed = 2,
             });
         }, worldSize: 10f);
-        using var subscription = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var subscription = manager.Subscribe(RadarId)!;
 
         var first = XmlFrame(await FirstFrameAsync(subscription));
         var second = XmlFrame((await NextTickAsync(time, subscription))[0]);
@@ -363,7 +358,7 @@ public class RadarSessionTests
             w.Walkers.Add(Walker(RadarTestSupport.PersonId));
             w.Walkers.Add(Walker(SecondPersonId, 5, 5));
         });
-        var old = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        var old = manager.Subscribe(RadarId)!;
         Assert.Equal([1, 2], ObjectIds(XmlFrame(await FirstFrameAsync(old))).Values.Order());
         old.Dispose();
 
@@ -376,7 +371,7 @@ public class RadarSessionTests
         replacement.Walkers.Add(Walker(SecondPersonId, 2, 2));
         store.Replace(replacement);
 
-        using var fresh = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var fresh = manager.Subscribe(RadarId)!;
         var frame = ObjectIds(XmlFrame(await FirstFrameAsync(fresh)));
         // Same world id, new period: the counter starts again from one.
         Assert.Equal(1, frame[SecondPersonId]);

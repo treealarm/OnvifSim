@@ -253,7 +253,7 @@ public sealed class RadarMedia2Handlers(OnvifRequestContext context)
     public SetSynchronizationPointResponse SetSynchronizationPoint(SetSynchronizationPointRequest request)
     {
         RadarMedia.CheckProfile(request.ProfileToken);
-        SynchronizationPoint.Request(context);
+        SynchronizationPoint.Request(context, request.ProfileToken);
         return new SetSynchronizationPointResponse();
     }
 

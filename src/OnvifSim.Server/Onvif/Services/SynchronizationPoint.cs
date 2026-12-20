@@ -6,11 +6,12 @@ namespace OnvifSim.Onvif.Services;
 // succeeds, as Media2 requires and as a new connection's first frame is full anyway.
 public static class SynchronizationPoint
 {
-    public static void Request(OnvifRequestContext context)
+    public static void Request(OnvifRequestContext context, string? profileToken = null)
     {
         if (context.Device.Kind == OnvifDeviceKind.Camera)
             context.Analytics.Get(context.Device.Id)?.RequestSynchronizationPoint();
         else
-            context.RadarSessions.RequestSynchronizationPoint(context.Device.Id);
+            context.RadarSessions.RequestSynchronizationPoint(
+                context.Device.Id, profileToken ?? World.RadarStreamsModel.DefaultToken);
     }
 }

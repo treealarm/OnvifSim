@@ -86,8 +86,8 @@ public class RadarTargetRegistryTests
         var registry = new RadarTargetRegistry(store);
         var manager = new RadarSessionManager(scene, provider, registry, time, store, NullLoggerFactory.Instance);
 
-        using (var first = manager.Subscribe(RadarId, RadarTrack.Metadata)!)
-        using (var second = manager.Subscribe("radar2", RadarTrack.Metadata)!)
+        using (var first = manager.Subscribe(RadarId)!)
+        using (var second = manager.Subscribe("radar2")!)
         {
             var firstFrame = await first.Frames.ReadAsync().AsTask().WaitAsync(RadarTestSupport.WaitTimeout);
             var secondFrame = await second.Frames.ReadAsync().AsTask().WaitAsync(RadarTestSupport.WaitTimeout);
@@ -100,7 +100,7 @@ public class RadarTargetRegistryTests
         // A radar reboot ends its sessions but does not start a new world period.
         store.Update(w => w.Walkers.Add(new WalkerModel { Id = "w2", Route = [new GroundPoint(0, 0)], Speed = 0 }));
         manager.ShutdownRadar(RadarId);
-        using var resumed = manager.Subscribe(RadarId, RadarTrack.Metadata)!;
+        using var resumed = manager.Subscribe(RadarId)!;
         var frame = await resumed.Frames.ReadAsync().AsTask().WaitAsync(RadarTestSupport.WaitTimeout);
         var ids = ObjectIds(frame);
         Assert.Equal(1, ids["w1"]);
@@ -108,7 +108,7 @@ public class RadarTargetRegistryTests
     }
 
     private static Dictionary<string, int> ObjectIds(RadarFrame frame) =>
-        System.Xml.Linq.XDocument.Parse(System.Text.Encoding.UTF8.GetString(frame.Metadata!))
+        System.Xml.Linq.XDocument.Parse(System.Text.Encoding.UTF8.GetString(frame.Metadata))
             .Descendants(RadarTestSupport.Tt + "Object")
             .ToDictionary(o => o.Attribute("UUID")!.Value, o => int.Parse(o.Attribute("ObjectId")!.Value));
 }

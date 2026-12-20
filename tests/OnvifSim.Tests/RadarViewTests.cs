@@ -207,6 +207,32 @@ public class RadarViewTests
         Assert.Equal(view.Markers.Select(m => m.Box), again.Markers.Select(m => m.Box));
     }
 
+    [Fact]
+    public void Measure_ReturnsExactlyTheBoxesTheRenderPaints()
+    {
+        var world = new WorldModel
+        {
+            Terrain = new TerrainModel { Size = BusyWorldSize, Resolution = 1, Heights = [0, 0, 0, 0] },
+            Walkers = [new WalkerModel { Id = "walker-a", Route = [new GroundPoint(-10, 5), new GroundPoint(10, 5)], Speed = 2 }],
+            Vehicles = [new VehicleModel { Id = "car-a", Route = [new GroundPoint(5, -5), new GroundPoint(5, 10)], Speed = 5 }],
+            Aircraft =
+            [
+                new AircraftModel { Id = "plane-a", Kind = AircraftKind.FixedWing, Route = [new Vec3(0, 20, 0), new Vec3(10, 25, -10)] },
+                new AircraftModel { Id = "drone-a", Kind = AircraftKind.Quadcopter, Heading = 90, Route = [new Vec3(-5, 20, 5), new Vec3(-5, 25, 5)] },
+            ],
+        };
+        var capture = new GroundTruthProvider().Capture(world, Now);
+        var layout = RadarViewRenderer.Measure(world, capture, Width, Height);
+        var view = RadarViewRenderer.Render(world, capture, Width, Height);
+
+        Assert.Equal(layout.Projection, RadarProjection.For(RadarMapBounds.For(world, capture.Objects), Width, Height));
+        Assert.Equal(layout.Markers.Select(m => (m.Object, m.Box)), view.Markers.Select(m => (m.Object, m.Box)));
+        var small = RadarViewRenderer.Measure(world, capture, 320, 180);
+        var smallView = RadarViewRenderer.Render(world, capture, 320, 180);
+        Assert.Equal(small.Markers.Select(m => (m.Object, m.Box)), smallView.Markers.Select(m => (m.Object, m.Box)));
+        Assert.NotEqual(layout.Markers[0].Box, small.Markers[0].Box);
+    }
+
     private static Frame Render(WorldModel world, params GroundTruthObject[] objects)
     {
         var view = RadarViewRenderer.Render(world, Frame(objects), Width, Height);

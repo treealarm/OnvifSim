@@ -1,16 +1,15 @@
 using OnvifSim.GroundTruth;
-using OnvifSim.Onvif.Services;
 using OnvifSim.Streaming;
 using OnvifSim.World;
 
 namespace OnvifSim.Analytics;
 
-// Owns the radar sessions, one per radar id: a subscriber asks for one and gets a subscription on the
-// radar's current session, created on the spot. The manager only manages lifetimes: it hands out
-// subscriptions, forwards SetSynchronizationPoint to the active session, renders a snapshot and
-// shuts every session down when the world's period changes (a switch or a whole-file replacement),
-// so streams of the old period end. ObjectIds live in the world's RadarTargetRegistry and are not
-// reset by a session stopping or a radar rebooting.
+// Owns the metadata sessions of every radar stream/profile, keyed by radar id and stream token: a
+// subscriber asks for one and gets a subscription on the radar's current session for that stream,
+// created on the spot. The manager only manages lifetimes: it hands out subscriptions, forwards
+// SetSynchronizationPoint to the active session and shuts every session down when the world's period
+// changes (a switch or a whole-file replacement). ObjectIds live in the world's RadarTargetRegistry
+// and are not reset by a session stopping or a radar rebooting.
 public sealed class RadarSessionManager
 {
     private readonly SceneState _scene;
@@ -33,38 +32,42 @@ public sealed class RadarSessionManager
         store.Reset += ShutdownAll;
     }
 
-    // Subscribes to a track of the radar's session, starting a session if none is running; null when
-    // the world has no such radar.
-    public RadarSession.Subscription? Subscribe(string radarId, RadarTrack track)
+    // Subscribes to the metadata of a radar stream (its profile token), starting a session if none is
+    // running; null when the world has no such radar or stream.
+    public RadarSession.Subscription? Subscribe(string radarId, string streamToken)
     {
         lock (_gate)
         {
-            if (_scene.FindRadar(radarId) == null) return null;
-            if (_sessions.TryGetValue(radarId, out var existing))
+            var radar = _scene.FindRadar(radarId);
+            if (radar == null || RadarStreamsModel.Find(radar, streamToken) == null) return null;
+            var key = KeyOf(radarId, streamToken);
+            if (_sessions.TryGetValue(key, out var existing))
             {
-                if (existing.TrySubscribe(track, out var subscription)) return subscription;
+                if (existing.TrySubscribe(out var subscription)) return subscription;
                 // The session stopped while it was still in the map (the last subscriber left just now):
                 // start a fresh one, never attach to a stopped session.
-                _sessions.Remove(radarId);
+                _sessions.Remove(key);
             }
-            var session = new RadarSession(radarId, _scene, _provider, _targets, _time, OnSessionStopped, _logger);
-            if (!session.TrySubscribe(track, out var created)) return null;
-            _sessions[radarId] = session;
+            var session = new RadarSession(radarId, streamToken, _scene, _provider, _targets, _time, OnSessionStopped, _logger);
+            if (!session.TrySubscribe(out var created)) return null;
+            _sessions[key] = session;
             return created;
         }
     }
 
-    // Media2 SetSynchronizationPoint for a radar: a no-op success when no session is active, because a
-    // new connection's first frame is full anyway.
-    public void RequestSynchronizationPoint(string radarId)
+    // Subscribes to the default legacy profile's metadata, for callers that name no stream.
+    public RadarSession.Subscription? Subscribe(string radarId) => Subscribe(radarId, RadarStreamsModel.DefaultToken);
+
+    // Media2 SetSynchronizationPoint for a radar profile: a no-op success when no session is active,
+    // because a new connection's first frame is full anyway.
+    public void RequestSynchronizationPoint(string radarId, string streamToken = RadarStreamsModel.DefaultToken)
     {
         RadarSession? session;
-        lock (_gate) _sessions.TryGetValue(radarId, out session);
+        lock (_gate) _sessions.TryGetValue(KeyOf(radarId, streamToken), out session);
         session?.RequestSynchronizationPoint();
     }
 
-    // Ends every session (the world is being switched). Subscribers see their channels complete and
-    // their RTSP sessions end; new subscriptions start new sessions with fresh counters.
+    // Ends every session (the world is being switched or replaced).
     public void ShutdownAll()
     {
         List<RadarSession> sessions;
@@ -76,28 +79,17 @@ public sealed class RadarSessionManager
         foreach (var session in sessions) session.Shutdown();
     }
 
-    // Ends the one radar's session (SystemReboot): its subscribers end, a later subscriber starts a
-    // fresh session with ObjectIds counted from one again.
+    // Ends all sessions of one radar (SystemReboot): its subscribers end, a later subscriber starts a
+    // fresh session; ObjectIds belong to the world registry and are untouched.
     public void ShutdownRadar(string radarId)
     {
-        RadarSession? session;
+        List<RadarSession> sessions;
         lock (_gate)
         {
-            _sessions.TryGetValue(radarId, out session);
-            _sessions.Remove(radarId);
+            sessions = [.. _sessions.Values.Where(s => string.Equals(s.RadarId, radarId, StringComparison.OrdinalIgnoreCase))];
+            foreach (var session in sessions) _sessions.Remove(KeyOf(session.RadarId, session.StreamToken));
         }
-        session?.Shutdown();
-    }
-
-    // The synthetic top-down JPEG of the radar's view at the current moment, for snapshot.jpg.
-    public byte[]? Snapshot(string radarId)
-    {
-        var snapshot = _scene.Current;
-        if (!snapshot.World.Radars.Any(r => string.Equals(r.Id, radarId, StringComparison.OrdinalIgnoreCase))) return null;
-        var now = _time.GetUtcNow();
-        var capture = _provider.Capture(snapshot.World, now);
-        var view = RadarViewRenderer.Render(snapshot.World, capture, RadarMedia.Width, RadarMedia.Height);
-        return JpegEncoder.Encode(view.Frame, RadarMedia.Quality);
+        foreach (var session in sessions) session.Shutdown();
     }
 
     // How many sessions are alive, for diagnostics and tests.
@@ -110,8 +102,11 @@ public sealed class RadarSessionManager
     {
         lock (_gate)
         {
-            if (_sessions.TryGetValue(session.RadarId, out var current) && ReferenceEquals(current, session))
-                _sessions.Remove(session.RadarId);
+            var key = KeyOf(session.RadarId, session.StreamToken);
+            if (_sessions.TryGetValue(key, out var current) && ReferenceEquals(current, session))
+                _sessions.Remove(key);
         }
     }
+
+    private static string KeyOf(string radarId, string streamToken) => $"{radarId}|{streamToken}";
 }

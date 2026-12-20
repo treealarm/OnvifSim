@@ -5,11 +5,11 @@ using OnvifSim.Onvif;
 
 namespace OnvifSim.Analytics;
 
-// The pending frames of one radar subscriber. A video frame is complete on its own, so a newer frame
-// replaces an unread one. A metadata document carries one-shot ObjectTree/Delete entries, so an
-// unread document replaced by a newer one passes its deletions on to the newer document instead of
-// losing them: the client can never keep an object that has already left. Deletions travel with the
-// frame they were folded into and are cleared only when that frame is read.
+// The pending documents of one radar metadata subscriber. A metadata document carries one-shot
+// ObjectTree/Delete entries, so an unread document replaced by a newer one passes its deletions on to
+// the newer document instead of losing them: the client can never keep an object that has already
+// left. Deletions travel with the frame they were folded into and are cleared only when that frame
+// is read.
 public sealed class RadarFrameQueue
 {
     private readonly Lock _gate = new();
@@ -53,16 +53,6 @@ public sealed class RadarFrameQueue
             }
             if (completed) yield break;
             await wait!.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    internal void Publish(RadarFrame frame)
-    {
-        lock (_gate)
-        {
-            if (_completed) return;
-            _pending = frame;
-            SignalLocked();
         }
     }
 

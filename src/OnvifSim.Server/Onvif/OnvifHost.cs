@@ -21,7 +21,7 @@ namespace OnvifSim.Onvif;
 public sealed class OnvifHost(
     SimOptions options, WorldStore store, SceneState scene, PtzSimulator ptz, PullPoints pullPoints, RadarEventStream radarEvents, RecordingLog recordings,
     CameraNetwork network, DeviceIoController deviceIo, AnalyticsManager analytics, RadarSessionManager radarSessions, OnvifDispatcher dispatcher,
-    FeedManager feeds, HttpAuthenticator authenticator, RtspServer rtsp, HttpTunnelManager httpTunnels, ILoggerFactory loggers) : IHostedService
+    FeedManager feeds, RadarFeedManager radarFeeds, HttpAuthenticator authenticator, RtspServer rtsp, HttpTunnelManager httpTunnels, ILoggerFactory loggers) : IHostedService
 {
     private sealed record Listener(string? RequestedAddress, int RequestedPort, int Port, WebApplication App);
 
@@ -113,9 +113,9 @@ public sealed class OnvifHost(
             if (radar != null)
             {
                 int rtspPort = CameraStreamsModel.EffectiveRtspPort(radar, rtsp.Port);
-                string path = DeviceEndpoints.RadarPath(radar);
+                var paths = RadarStreamsModel.Effective(radar).Select(stream => stream.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 await rtsp.CloseSessionsAsync((port, segments) =>
-                    port == rtspPort && string.Equals(string.Join('/', segments), path, StringComparison.OrdinalIgnoreCase));
+                    port == rtspPort && paths.Contains(string.Join('/', segments)));
             }
             lock (_listeners) _listeners.Remove(deviceId, out listener);
             if (listener != null) await StopListenerAsync(listener);
@@ -264,8 +264,9 @@ public sealed class OnvifHost(
             int streamPort = CameraStreamsModel.EffectiveRtspPort(radar, rtsp.Port);
             var localAddress = http.Connection.LocalIpAddress ?? IPAddress.Loopback;
             if (localAddress.IsIPv4MappedToIPv6) localAddress = localAddress.MapToIPv4();
-            if (await httpTunnels.TryHandleAsync(http, radar.Id, DeviceEndpoints.RadarPath(radar),
-                    new IPEndPoint(localAddress, streamPort))) return;
+            foreach (var stream in RadarStreamsModel.Effective(radar))
+                if (await httpTunnels.TryHandleAsync(http, radar.Id, stream.Path,
+                        new IPEndPoint(localAddress, streamPort))) return;
         }
         var path = http.Request.Path.Value ?? "";
         if ((camera == null && radar == null) || !path.StartsWith("/onvif/", StringComparison.OrdinalIgnoreCase))
@@ -300,8 +301,8 @@ public sealed class OnvifHost(
             http.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
-        // A camera's snapshot is its first JPEG stream; a radar's is the synthetic top-down view.
-        var jpeg = camera != null ? feeds.Snapshot(camera.Id) : radar != null ? radarSessions.Snapshot(radar.Id) : null;
+        // A camera's or radar's snapshot is its first JPEG stream, through that stream's pipeline.
+        var jpeg = camera != null ? feeds.Snapshot(camera.Id) : radar != null ? radarFeeds.Snapshot(radar.Id) : null;
         if (jpeg == null)
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;

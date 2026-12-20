@@ -67,6 +67,7 @@ builder.Services.AddSingleton<PtzSimulator>();
 builder.Services.AddSingleton<DeviceIoController>();
 builder.Services.AddSingleton(sp => H264Support.Detect(options, sp.GetRequiredService<ILogger<H264Support>>()));
 builder.Services.AddSingleton<FeedManager>();
+builder.Services.AddSingleton<RadarFeedManager>();
 builder.Services.AddSingleton<AnalyticsManager>();
 builder.Services.AddSingleton<GroundTruthProvider>();
 builder.Services.AddSingleton<RadarTargetRegistry>();

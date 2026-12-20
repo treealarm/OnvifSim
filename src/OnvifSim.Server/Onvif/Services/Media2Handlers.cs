@@ -161,7 +161,7 @@ public sealed class Media2Handlers(OnvifRequestContext context)
     public SetSynchronizationPointResponse SetSynchronizationPoint(SetSynchronizationPointRequest request)
     {
         CheckProfile(context, request.ProfileToken);
-        SynchronizationPoint.Request(context);
+        SynchronizationPoint.Request(context, request.ProfileToken);
         return new SetSynchronizationPointResponse();
     }
 

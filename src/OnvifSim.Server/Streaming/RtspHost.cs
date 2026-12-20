@@ -22,12 +22,14 @@ public sealed class RtspHost(
         await ReconcileAsync();
         store.Changed += OnWorldChanged;
         store.Switched += OnWorldSwitched;
+        store.Reset += OnWorldReset;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         store.Changed -= OnWorldChanged;
         store.Switched -= OnWorldSwitched;
+        store.Reset -= OnWorldReset;
         _radarStreams = [];
         await _gate.WaitAsync(cancellationToken);
         try
@@ -48,6 +50,10 @@ public sealed class RtspHost(
     // The world switch comes before Changed: close the old world's radar sessions at once, so a new
     // world that reuses a radar id and path cannot inherit them.
     private void OnWorldSwitched(WorldSwitch switched) => _ = CloseRadarSessionsAsync();
+
+    // A whole-file replacement starts a new world period too; the old radar streams must not continue
+    // into the new period.
+    private void OnWorldReset() => _ = CloseRadarSessionsAsync();
 
     private async Task CloseRadarSessionsAsync()
     {
@@ -92,7 +98,7 @@ public sealed class RtspHost(
 
             _radarStreams = world.Radars
                 .Where(radar => ports.ContainsKey(radar.Id))
-                .Select(radar => (ports[radar.Id], DeviceEndpoints.RadarPath(radar)))
+                .SelectMany(radar => RadarStreamsModel.Effective(radar).Select(stream => (ports[radar.Id], stream.Path)))
                 .ToList();
 
             // Sessions of a stream or device that is no longer there end with it.
